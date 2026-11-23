@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import { DataSource } from 'typeorm';
 import { CreateCouponTables1790656113575 } from './migrations/1790656113575-CreateCouponTables';
 import { CreateUserBlocks1793073086784 } from './migrations/1793073086784-CreateUserBlocks';
+import { CreatePostAudioAttachments1795405569191 } from './migrations/1795405569191-CreatePostAudioAttachments';
 
 // 개발용 명령으로 실행했는지 먼저 확인한다.
 if (process.env.NODE_ENV !== 'development') {
@@ -34,7 +35,11 @@ export default new DataSource({
   entities: [],
 
   // 테스트용 users 생성은 제외하고 쿠폰 테이블만 등록한다.
-  migrations: [CreateCouponTables1790656113575, CreateUserBlocks1793073086784],
+  migrations: [
+    CreateCouponTables1790656113575,
+    CreateUserBlocks1793073086784,
+    CreatePostAudioAttachments1795405569191,
+  ],
   migrationsTableName: 'coupon_migrations',
 
   synchronize: false,
