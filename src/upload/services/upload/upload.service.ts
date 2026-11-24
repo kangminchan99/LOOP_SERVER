@@ -5,6 +5,7 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 
@@ -16,20 +17,22 @@ import { ConfigService } from '@nestjs/config';
 // S3Client: S3와 통신하는 클라이언트 인스턴스
 // PutObjectCommand: S3에 파일을 업로드하는 명령 객체 (SDK v3는 커맨드 패턴 사용)
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
+import { randomUUID } from 'crypto';
 import sharp from 'sharp';
 import { Repository } from 'typeorm';
 import { User } from '../../../users/entities/user.entity';
-import { randomUUID } from 'crypto';
 
 // Node.js 내장 path 모듈
 // extname: 파일 경로에서 확장자만 추출 (예: 'photo.jpg' → '.jpg')
 // import { extname } from 'path';
 
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { POST_AUDIO_LIMITS } from '../../constants/post-audio.constants';
 
 interface UploadedImageFile {
   originalname: string;
@@ -120,6 +123,61 @@ export class UploadService {
       // AWS SDK 에러에는 계정 정보나 버킷 내부 구조가 포함될 수 있어
       // 그대로 노출하면 보안 위협이 되므로 일반 메시지로 변환한다.
       throw new InternalServerErrorException('이미지 업로드에 실패했습니다.');
+    }
+  }
+
+  // 검증을 마친 음성 바이트를 서버가 지정한 S3 경로에 저장한다.
+  async uploadPostAudioFile(objectKey: string, buffer: Buffer): Promise<void> {
+    // 프로필 이미지 경로 등으로 잘못 저장하는 것을 방어한다.
+    if (!objectKey.startsWith('post-audio/')) {
+      throw new InternalServerErrorException(
+        '음성 파일 저장 경로가 올바르지 않습니다.',
+      );
+    }
+
+    try {
+      await this.s3Client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: objectKey,
+          Body: buffer,
+          ContentLength: buffer.length,
+          ContentType: 'audio/mp4',
+          CacheControl: 'private, no-store',
+
+          // 같은 키의 기존 객체를 덮어쓰지 않는다.
+          IfNoneMatch: '*',
+        }),
+        {
+          abortSignal: AbortSignal.timeout(POST_AUDIO_LIMITS.storageTimeoutMs),
+        },
+      );
+    } catch {
+      // AWS 내부 오류나 버킷 정보를 외부에 노출하지 않는다.
+      throw new ServiceUnavailableException('음성 파일 저장에 실패했습니다.');
+    }
+  }
+
+  // 정리 대상으로 확인된 음성 객체에 대해서만 호출한다.
+  async deletePostAudioFile(objectKey: string): Promise<void> {
+    if (!objectKey.startsWith('post-audio/')) {
+      throw new InternalServerErrorException(
+        '음성 파일 삭제 경로가 올바르지 않습니다.',
+      );
+    }
+
+    try {
+      await this.s3Client.send(
+        new DeleteObjectCommand({
+          Bucket: this.bucket,
+          Key: objectKey,
+        }),
+        {
+          abortSignal: AbortSignal.timeout(POST_AUDIO_LIMITS.storageTimeoutMs),
+        },
+      );
+    } catch {
+      throw new ServiceUnavailableException('음성 파일 정리에 실패했습니다.');
     }
   }
 
