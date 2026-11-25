@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
+import { POST_AUDIO_LIMITS } from '../constants/post-audio.constants';
 import { PostAudioAttachment } from '../entities/post-audio-attachment.entity';
 import { PostAudioAttachmentStatus } from '../types/post-audio-attachment-status';
 
@@ -93,6 +94,121 @@ export class PostAudioAttachmentsRepository {
           PostAudioAttachmentStatus.UPLOADING,
           PostAudioAttachmentStatus.READY,
         ],
+      })
+      .execute();
+
+    return result.affected === 1;
+  }
+
+  // 만료됐고, 지금 정리를 시도할 수 있는 미연결 첨부만 조회한다.
+  findExpiredUnattached(
+    manager: EntityManager,
+  ): Promise<PostAudioAttachment[]> {
+    return manager
+      .createQueryBuilder(PostAudioAttachment, 'attachment')
+      .where('attachment.postId IS NULL')
+      .andWhere('attachment.expiresAt <= clock_timestamp()')
+      .andWhere(
+        '(attachment.cleanupNextAttemptAt IS NULL ' +
+          'OR attachment.cleanupNextAttemptAt <= clock_timestamp())',
+      )
+      .andWhere('attachment.status IN (:...statuses)', {
+        statuses: [
+          PostAudioAttachmentStatus.UPLOADING,
+          PostAudioAttachmentStatus.READY,
+          PostAudioAttachmentStatus.DELETING,
+        ],
+      })
+      .orderBy('attachment.expiresAt', 'ASC')
+      .addOrderBy('attachment.id', 'ASC')
+      .take(POST_AUDIO_LIMITS.cleanupBatchSize)
+      .getMany();
+  }
+  // 내부 정리 작업용. 여전히 만료·미연결 상태인지 확인하며 전환한다.
+  async markExpiredForDeletion(
+    manager: EntityManager,
+    attachmentId: string,
+  ): Promise<boolean> {
+    const result = await manager
+      .createQueryBuilder()
+      .update(PostAudioAttachment)
+      .set({
+        status: PostAudioAttachmentStatus.DELETING,
+      })
+      .where('id = :attachmentId', { attachmentId })
+      .andWhere('"postId" IS NULL')
+      .andWhere('"expiresAt" <= clock_timestamp()')
+      .andWhere(
+        '("cleanupNextAttemptAt" IS NULL ' +
+          'OR "cleanupNextAttemptAt" <= clock_timestamp())',
+      )
+      .andWhere('status IN (:...statuses)', {
+        statuses: [
+          PostAudioAttachmentStatus.UPLOADING,
+          PostAudioAttachmentStatus.READY,
+          PostAudioAttachmentStatus.DELETING,
+        ],
+      })
+      .execute();
+
+    return result.affected === 1;
+  }
+
+  // S3 정리 성공 후에도 삭제 조건이 유지되는 기록만 제거한다.
+  async deleteAfterStorageCleanup(
+    manager: EntityManager,
+    attachmentId: string,
+    objectKey: string,
+  ): Promise<boolean> {
+    const result = await manager
+      .createQueryBuilder()
+      .delete()
+      .from(PostAudioAttachment)
+      .where('id = :attachmentId', { attachmentId })
+      .andWhere('"objectKey" = :objectKey', { objectKey })
+      .andWhere('status = :status', {
+        status: PostAudioAttachmentStatus.DELETING,
+      })
+      .andWhere('"postId" IS NULL')
+      .andWhere('"expiresAt" <= clock_timestamp()')
+      .execute();
+
+    return result.affected === 1;
+  }
+
+  // 실패한 정리 작업의 재시도 정보를 한 번의 UPDATE로 저장한다.
+  async scheduleCleanupRetry(
+    manager: EntityManager,
+    attachmentId: string,
+    objectKey: string,
+  ): Promise<boolean> {
+    const result = await manager
+      .createQueryBuilder()
+      .update(PostAudioAttachment)
+      .set({
+        cleanupAttempts: () => '"cleanupAttempts" + 1',
+
+        // 증가 전 횟수로 간격을 계산한다.
+        // 지수 계산은 제한하고, 최종 간격도 최대 1시간으로 제한한다.
+        cleanupNextAttemptAt: () => `
+        clock_timestamp() + (
+          LEAST(
+            :retryBaseMs * POWER(2, LEAST("cleanupAttempts", 10)),
+            :retryMaxMs
+          ) * INTERVAL '1 millisecond'
+        )
+      `,
+      })
+      .where('id = :attachmentId', { attachmentId })
+      .andWhere('"objectKey" = :objectKey', { objectKey })
+      .andWhere('status = :status', {
+        status: PostAudioAttachmentStatus.DELETING,
+      })
+      .andWhere('"postId" IS NULL')
+      .andWhere('"expiresAt" <= clock_timestamp()')
+      .setParameters({
+        retryBaseMs: POST_AUDIO_LIMITS.cleanupRetryBaseMs,
+        retryMaxMs: POST_AUDIO_LIMITS.cleanupRetryMaxMs,
       })
       .execute();
 

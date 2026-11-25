@@ -93,6 +93,31 @@ describe('PostAudioValidationService', () => {
     expect(inspect).not.toHaveBeenCalled();
   });
 
+  it.each([-1, 0])(
+    '2MiB 상한 대비 %i바이트 파일은 검사하고 정리한다',
+    async (offset) => {
+      // 실제 바이트 크기는 확인하되 파일 형식 검사 결과는 가짜로 제공한다.
+      const boundaryBuffer = Buffer.alloc(
+        POST_AUDIO_LIMITS.maxSizeBytes + offset,
+      );
+
+      await expect(service.validate(boundaryBuffer)).resolves.toEqual({
+        durationMs: 5000,
+        sizeBytes: boundaryBuffer.length,
+      });
+      expect(writeFile).toHaveBeenCalledWith(
+        join(directory, 'recording.m4a'),
+        boundaryBuffer,
+        { flag: 'wx', mode: 0o600 },
+      );
+      expect(inspect).toHaveBeenCalledTimes(1);
+      expect(rm).toHaveBeenCalledWith(directory, {
+        recursive: true,
+        force: true,
+      });
+    },
+  );
+
   it('허용하지 않는 코덱이면 거절하고 임시 폴더를 정리한다', async () => {
     const metadata = createMetadata();
     metadata.streams[0].codec_name = 'mp3';

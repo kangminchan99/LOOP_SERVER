@@ -78,11 +78,14 @@ export class PostAudioProbeService {
       const metadata: unknown = JSON.parse(stdout);
       return metadata;
     } catch (error: unknown) {
-      // ffprobe가 파일을 읽다가 실패한 경우
+      // Error 클래스의 동일성 대신 실제 종료 코드의 형태를 확인한다.
       if (
-        error instanceof Error &&
+        typeof error === 'object' &&
+        error !== null &&
         'code' in error &&
-        typeof error.code === 'number'
+        typeof error.code === 'number' &&
+        Number.isInteger(error.code) &&
+        error.code > 0
       ) {
         throw new BadRequestException(
           '지원하지 않거나 검사할 수 없는 음성 파일입니다.',

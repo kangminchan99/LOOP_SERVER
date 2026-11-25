@@ -24,6 +24,7 @@ import { PostAudioAttachmentStatus } from '../types/post-audio-attachment-status
   'CHK_post_audio_status',
   `"status" IN ('UPLOADING', 'READY', 'ATTACHED', 'DELETING')`,
 )
+@Check('CHK_post_audio_cleanup_attempts', '"cleanupAttempts" >= 0')
 export class PostAudioAttachment {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -73,6 +74,18 @@ export class PostAudioAttachment {
   // 미연결 업로드를 언제까지 사용할 수 있는지 서버가 지정한다.
   @Column({ type: 'timestamptz', precision: 3 })
   expiresAt!: Date;
+
+  // 정리 시도 횟수. 재시도 간격 계산에 사용한다.
+  @Column({ type: 'integer', default: 0 })
+  cleanupAttempts!: number;
+
+  // 다음 정리 시도가 가능한 시각. NULL이면 별도 대기 제한이 없다.
+  @Column({
+    type: 'timestamptz',
+    precision: 3,
+    nullable: true,
+  })
+  cleanupNextAttemptAt!: Date | null;
 
   @CreateDateColumn({ type: 'timestamptz', precision: 3 })
   createdAt!: Date;

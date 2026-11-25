@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 import { CreateCouponTables1790656113575 } from './migrations/1790656113575-CreateCouponTables';
 import { CreateUserBlocks1793073086784 } from './migrations/1793073086784-CreateUserBlocks';
 import { CreatePostAudioAttachments1795405569191 } from './migrations/1795405569191-CreatePostAudioAttachments';
+import { AddPostAudioCleanupRetry1795578745697 } from './migrations/1795578745697-AddPostAudioCleanupRetry';
 
 // 개발용 명령으로 실행했는지 먼저 확인한다.
 if (process.env.NODE_ENV !== 'development') {
@@ -39,6 +40,7 @@ export default new DataSource({
     CreateCouponTables1790656113575,
     CreateUserBlocks1793073086784,
     CreatePostAudioAttachments1795405569191,
+    AddPostAudioCleanupRetry1795578745697,
   ],
   migrationsTableName: 'coupon_migrations',
 

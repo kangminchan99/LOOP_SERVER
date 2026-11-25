@@ -4,6 +4,7 @@ import { User } from '../users/entities/user.entity';
 import { UploadController } from './controllers/upload/upload.controller';
 import { PostAudioAttachment } from './entities/post-audio-attachment.entity';
 import { PostAudioAttachmentsRepository } from './repositories/post-audio-attachments.repository';
+import { PostAudioCleanupService } from './services/post-audio-cleanup.service';
 import { PostAudioProbeService } from './services/post-audio-probe.service';
 import { PostAudioUploadService } from './services/post-audio-upload.service';
 import { PostAudioValidationService } from './services/post-audio-validation.service';
@@ -18,8 +19,10 @@ import { UploadService } from './services/upload/upload.service';
     PostAudioProbeService,
     PostAudioValidationService,
     PostAudioUploadService,
+    PostAudioCleanupService,
   ],
   controllers: [UploadController],
-  exports: [UploadService],
+  // 다른 모듈에서도 기존 업로드 서비스와 정리 서비스를 사용한다.
+  exports: [UploadService, PostAudioCleanupService],
 })
 export class UploadModule {}

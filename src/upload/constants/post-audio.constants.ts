@@ -19,4 +19,13 @@ export const POST_AUDIO_LIMITS = {
 
   // 검증부터 S3 저장까지 진행 중인 전체 업로드 수 제한
   maxConcurrentUploads: 2,
+
+  // 정리 작업 한 번에 조회할 최대 첨부 수
+  cleanupBatchSize: 50,
+
+  // 정리 실패 후 최초 재시도 간격: 5분
+  cleanupRetryBaseMs: 5 * 60 * 1000,
+
+  // 재시도 간격 상한: 1시간
+  cleanupRetryMaxMs: 60 * 60 * 1000,
 } as const;

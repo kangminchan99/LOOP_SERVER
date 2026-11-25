@@ -12,18 +12,26 @@ import {
   ApiBearerAuth,
   ApiBody,
   ApiConsumes,
+  ApiCreatedResponse,
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { memoryStorage } from 'multer';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { POST_AUDIO_LIMITS } from '../../constants/post-audio.constants';
+import { PostAudioUploadResponseDto } from '../../dto/post-audio-upload-response.dto';
+import { PostAudioUploadService } from '../../services/post-audio-upload.service';
 import { UploadService } from '../../services/upload/upload.service';
-import { Throttle } from '@nestjs/throttler';
 
 @ApiTags('Upload')
 @Controller('upload')
 export class UploadController {
-  constructor(private readonly uploadService: UploadService) {}
+  constructor(
+    private readonly uploadService: UploadService,
+    private readonly postAudioUploadService: PostAudioUploadService,
+  ) {}
 
   @ApiOperation({ summary: '프로필 이미지 업로드' })
   @ApiBearerAuth()
@@ -84,5 +92,45 @@ export class UploadController {
     );
     // 응답에는 key가 아닌 Presigned URL을 내려 앱에서 바로 표시할 수 있게 한다.
     return { profileImageUrl: signedUrl };
+  }
+
+  @ApiOperation({ summary: '게시글 음성 첨부 업로드' })
+  @ApiBearerAuth()
+  @ApiConsumes('multipart/form-data')
+  @ApiCreatedResponse({ type: PostAudioUploadResponseDto })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['audio'],
+      properties: {
+        audio: {
+          type: 'string',
+          format: 'binary',
+        },
+      },
+    },
+  })
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { ttl: 60_000, limit: 10 } })
+  @UseInterceptors(
+    FileInterceptor('audio', {
+      storage: memoryStorage(),
+      limits: {
+        fileSize: POST_AUDIO_LIMITS.maxSizeBytes + 1,
+        files: 1,
+        fields: 0,
+      },
+    }),
+  )
+  @Post('post-audio')
+  uploadPostAudio(
+    @CurrentUser() userId: number,
+    @UploadedFile() file?: Express.Multer.File,
+  ): Promise<PostAudioUploadResponseDto> {
+    if (!file) {
+      throw new BadRequestException('음성 파일(audio)은 필수입니다.');
+    }
+
+    return this.postAudioUploadService.upload(userId, file.buffer);
   }
 }
