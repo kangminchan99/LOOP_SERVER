@@ -25,6 +25,7 @@ import {
 import { randomUUID } from 'crypto';
 import sharp from 'sharp';
 import { Repository } from 'typeorm';
+import { getExternalEffectsEnabled } from '../../../config/external-effects.config';
 import { User } from '../../../users/entities/user.entity';
 
 // Node.js 내장 path 모듈
@@ -84,6 +85,9 @@ export class UploadService {
     userId: number,
     file: UploadedImageFile,
   ): Promise<UploadedImageResult> {
+    // 이미지 변환·S3 업로드·프로필 DB 수정 전에 허용 여부를 확인한다.
+    this.assertStorageWritesEnabled();
+
     const key = this.buildObjectKey();
 
     try {
@@ -128,6 +132,9 @@ export class UploadService {
 
   // 검증을 마친 음성 바이트를 서버가 지정한 S3 경로에 저장한다.
   async uploadPostAudioFile(objectKey: string, buffer: Buffer): Promise<void> {
+    // try 밖에서 차단해 503 오류와 원래 차단 사유를 유지한다.
+    this.assertStorageWritesEnabled();
+
     // 프로필 이미지 경로 등으로 잘못 저장하는 것을 방어한다.
     if (!objectKey.startsWith('post-audio/')) {
       throw new InternalServerErrorException(
@@ -160,6 +167,9 @@ export class UploadService {
 
   // 정리 대상으로 확인된 음성 객체에 대해서만 호출한다.
   async deletePostAudioFile(objectKey: string): Promise<void> {
+    // 실제 삭제 요청 전에 파일 변경 허용 여부를 확인한다.
+    this.assertStorageWritesEnabled();
+
     if (!objectKey.startsWith('post-audio/')) {
       throw new InternalServerErrorException(
         '음성 파일 삭제 경로가 올바르지 않습니다.',
@@ -178,6 +188,15 @@ export class UploadService {
       );
     } catch {
       throw new ServiceUnavailableException('음성 파일 정리에 실패했습니다.');
+    }
+  }
+
+  // 파일 변경만 차단하며 조회용 GET 서명은 유지한다.
+  private assertStorageWritesEnabled(): void {
+    if (!getExternalEffectsEnabled(this.configService)) {
+      throw new ServiceUnavailableException(
+        '외부 작업이 비활성화되어 S3 파일 변경을 차단했습니다.',
+      );
     }
   }
 

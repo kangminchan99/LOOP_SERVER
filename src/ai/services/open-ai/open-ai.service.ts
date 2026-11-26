@@ -1,28 +1,34 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
+import { getExternalEffectsEnabled } from '../../../config/external-effects.config';
 
 @Injectable()
 export class OpenAiService {
   private readonly logger = new Logger(OpenAiService.name);
-  private readonly client: OpenAI;
+  private client?: OpenAI;
   private readonly model: string;
 
   constructor(private readonly configService: ConfigService) {
-    const apiKey = this.configService.getOrThrow<string>('OPENAI_API_KEY');
-
     this.model =
       this.configService.get<string>('OPENAI_MODEL') ?? 'gpt-4o-mini';
-
-    this.client = new OpenAI({
-      apiKey,
-    });
   }
 
   async summarizePost(params: {
     title: string;
     content: string;
   }): Promise<string | null> {
+    // 복원 모드의 차단은 요약 생략이나 API 오류와 구분한다.
+    if (!getExternalEffectsEnabled(this.configService)) {
+      throw new ServiceUnavailableException(
+        '외부 작업이 비활성화되어 AI 호출을 차단했습니다.',
+      );
+    }
+
     const enabled =
       this.configService.get<string>('AI_SUMMARY_ENABLED') === 'true';
 
@@ -38,7 +44,7 @@ export class OpenAiService {
     }
 
     try {
-      const response = await this.client.chat.completions.create({
+      const response = await this.getClient().chat.completions.create({
         model: this.model,
         temperature: 0.2,
         max_tokens: 200,
@@ -78,9 +84,20 @@ ${content}
       }
 
       return summary;
-    } catch (error) {
-      this.logger.error('OpenAI 게시글 요약 생성 실패', error);
+    } catch {
+      // SDK 오류의 요청·응답 원문과 인증 정보는 로그에 남기지 않는다.
+      this.logger.error('OpenAI 게시글 요약 생성 실패');
       return null;
     }
+  }
+
+  private getClient(): OpenAI {
+    if (!this.client) {
+      this.client = new OpenAI({
+        apiKey: this.configService.getOrThrow<string>('OPENAI_API_KEY'),
+      });
+    }
+
+    return this.client;
   }
 }

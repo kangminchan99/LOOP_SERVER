@@ -94,6 +94,8 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
         {
           provide: ConfigService,
           useValue: new ConfigService({
+            RESTORE_MODE: 'false',
+            EXTERNAL_EFFECTS_ENABLED: 'true',
             REDIS_HOST: '127.0.0.1',
             REDIS_PORT: 56379,
             JWT_SECRET: 'http-integration-only-secret',

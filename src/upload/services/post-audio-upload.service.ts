@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
+import { ConfigService } from '@nestjs/config';
+import { assertRestoreWritesAllowed } from '../../config/restore.config';
 import { POST_AUDIO_LIMITS } from '../constants/post-audio.constants';
 import type { PostAudioUploadResponseDto } from '../dto/post-audio-upload-response.dto';
 import type { PostAudioAttachment } from '../entities/post-audio-attachment.entity';
@@ -24,12 +26,15 @@ export class PostAudioUploadService {
     private readonly attachmentsRepository: PostAudioAttachmentsRepository,
     private readonly validationService: PostAudioValidationService,
     private readonly storageService: UploadService,
+    private readonly config: ConfigService,
   ) {}
 
   async upload(
     ownerId: number,
     buffer: Buffer,
   ): Promise<PostAudioUploadResponseDto> {
+    // 복원 중에는 파일 검사나 첨부 원장 생성도 시작하지 않는다.
+    assertRestoreWritesAllowed(this.config);
     if (!Number.isSafeInteger(ownerId) || ownerId <= 0) {
       throw new UnauthorizedException('유효한 사용자 정보가 없습니다.');
     }

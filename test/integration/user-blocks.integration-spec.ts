@@ -40,10 +40,13 @@ const auth = (id: number) =>
     JwtAuthGuard,
     {
       provide: ConfigService,
-      useValue: new ConfigService({ JWT_SECRET: secret }),
+      useValue: new ConfigService({
+        JWT_SECRET: secret,
+        RESTORE_MODE: 'false',
+      }),
     },
   ],
-  exports: [JwtAuthGuard],
+  exports: [JwtAuthGuard, ConfigService],
 })
 class IntegrationAuthModule {}
 

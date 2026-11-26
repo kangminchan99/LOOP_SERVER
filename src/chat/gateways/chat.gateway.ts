@@ -10,6 +10,10 @@ import {
   WsException,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import {
+  getRestoreMode,
+  RESTORE_READ_ONLY_MESSAGE,
+} from '../../config/restore.config';
 import { ChatMessageResponseDto } from '../dto/chat-message-response.dto';
 import { SendChatMessageDto } from '../dto/send-chat-message.dto';
 import { ChatMessagesService } from '../services/chat-messages.service';
@@ -100,6 +104,14 @@ export class ChatGateway implements OnGatewayConnection {
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() body: SendChatMessageDto,
   ) {
+    // 복원 검증에서는 인증·DB 접근·실시간 전송 전에 쓰기를 막는다.
+    if (getRestoreMode(this.configService)) {
+      throw new WsException({
+        code: 'RESTORE_READ_ONLY',
+        message: RESTORE_READ_ONLY_MESSAGE,
+      });
+    }
+
     const userId = this.getAuthenticatedUserId(client);
 
     const message = await this.chatMessagesService.createMessage(userId, body);

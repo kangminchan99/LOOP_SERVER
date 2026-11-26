@@ -1,10 +1,15 @@
-import { ServiceUnavailableException } from '@nestjs/common';
+import {
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { DataSource, EntityManager } from 'typeorm';
-import type { CouponEventsRepository } from '../repositories/coupon-events.repository';
+import { User } from '../../users/entities/user.entity';
+import { CouponEventsRepository } from '../repositories/coupon-events.repository';
 import { CouponTransactionsService } from './coupon-transactions.service';
 
 describe('CouponTransactionsService 재시도 정책', () => {
-  const create = () => {
+  const create = (restoreMode: unknown = undefined) => {
     const transaction = jest.fn();
     const events = {
       findUserForKeyShare: jest.fn().mockResolvedValue({ id: 1 }),
@@ -12,6 +17,9 @@ describe('CouponTransactionsService 재시도 정책', () => {
     const service = new CouponTransactionsService(
       { transaction } as unknown as DataSource,
       events as unknown as CouponEventsRepository,
+      {
+        get: jest.fn().mockReturnValue(restoreMode),
+      } as unknown as ConfigService,
     );
     return { service, transaction, events };
   };
@@ -80,7 +88,100 @@ describe('CouponTransactionsService 재시도 정책', () => {
     );
     const work = jest.fn().mockResolvedValue('ok');
     await expect(service.run(1, work)).resolves.toBe('ok');
-    expect(events.findUserForKeyShare).toHaveBeenCalledWith(manager, 1);
+    expect(events.findUserForKeyShare).toHaveBeenCalledWith(manager, 1, false);
     expect(work).toHaveBeenCalledWith(manager);
+  });
+
+  it.each([
+    { mode: undefined, readOnly: false },
+    { mode: 'false', readOnly: false },
+    { mode: 'true', readOnly: true },
+  ])(
+    '복원 설정 $mode에서 계정 조회 잠금 생략은 $readOnly다',
+    async ({ mode, readOnly }) => {
+      const { service, transaction, events } = create(mode);
+      const manager = {
+        query: jest.fn().mockResolvedValue([]),
+      } as unknown as EntityManager;
+      transaction.mockImplementation(
+        (
+          _level: string,
+          callback: (manager: EntityManager) => Promise<string>,
+        ) => callback(manager),
+      );
+      const work = jest.fn().mockResolvedValue('조회 결과');
+
+      await expect(service.run(1, work)).resolves.toBe('조회 결과');
+
+      expect(events.findUserForKeyShare).toHaveBeenCalledWith(
+        manager,
+        1,
+        readOnly,
+      );
+      expect(work).toHaveBeenCalledWith(manager);
+    },
+  );
+
+  it('복원 조회에서도 존재하지 않는 계정은 거절한다', async () => {
+    const { service, transaction, events } = create('true');
+    events.findUserForKeyShare.mockResolvedValue(null);
+    const manager = {
+      query: jest.fn().mockResolvedValue([]),
+    } as unknown as EntityManager;
+    transaction.mockImplementation(
+      (_level: string, callback: (manager: EntityManager) => Promise<string>) =>
+        callback(manager),
+    );
+    const work = jest.fn().mockResolvedValue('조회 결과');
+
+    await expect(service.run(1, work)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  it('잘못된 복원 설정을 일반 모드로 묵인하지 않는다', async () => {
+    const { service, transaction } = create('TRUE');
+
+    await expect(
+      service.run(1, () => Promise.resolve('조회 결과')),
+    ).rejects.toThrow('RESTORE_MODE는 true 또는 false로 설정해야 합니다.');
+
+    expect(transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('CouponEventsRepository 계정 조회 잠금', () => {
+  it.each([undefined, false])(
+    '일반 조회 readOnly=%s는 키 공유 잠금을 유지한다',
+    async (readOnly) => {
+      const findOne = jest.fn().mockResolvedValue({ id: 1 });
+      const manager = { findOne } as unknown as EntityManager;
+      const repository = new CouponEventsRepository();
+
+      await repository.findUserForKeyShare(manager, 1, readOnly);
+
+      expect(findOne).toHaveBeenCalledWith(User, {
+        where: { id: 1 },
+        select: { id: true },
+        lock: { mode: 'for_key_share' },
+      });
+    },
+  );
+
+  it('복원 읽기 전용 조회만 FOR KEY SHARE 없이 계정을 확인한다', async () => {
+    const findOne = jest.fn().mockResolvedValue({ id: 1 });
+    const manager = { findOne } as unknown as EntityManager;
+    const repository = new CouponEventsRepository();
+
+    await expect(
+      repository.findUserForKeyShare(manager, 1, true),
+    ).resolves.toEqual({ id: 1 });
+
+    expect(findOne).toHaveBeenCalledWith(User, {
+      where: { id: 1 },
+      select: { id: true },
+    });
   });
 });

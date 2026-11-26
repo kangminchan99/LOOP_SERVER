@@ -2,6 +2,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { UploadModule } from '../../upload/upload.module';
 import { POST_AUDIO_CLEANUP_QUEUE } from './post-audio-cleanup-queue.constants';
+import { PostAudioCleanupProcessor } from './processors/post-audio-cleanup.processor';
 
 @Module({
   imports: [
@@ -13,5 +14,6 @@ import { POST_AUDIO_CLEANUP_QUEUE } from './post-audio-cleanup-queue.constants';
     // UploadModule에서 내보낸 정리 서비스를 사용한다.
     UploadModule,
   ],
+  providers: [PostAudioCleanupProcessor],
 })
 export class PostAudioCleanupQueueModule {}

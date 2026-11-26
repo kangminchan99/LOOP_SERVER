@@ -1,3 +1,5 @@
+import { ServiceUnavailableException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { OpenAiService } from '../../../ai/services/open-ai/open-ai.service';
@@ -23,6 +25,7 @@ describe('PostsService', () => {
   };
   const queue = { addNewPostNotificationJob: jest.fn() };
   const ai = { summarizePost: jest.fn() };
+  const config = { get: jest.fn<unknown, [string]>() };
   // DB 대신 조회 결과를 제공하되, 쿼리 조건과 페이지 계산은 실제 로직을 검증한다.
   const qb = {
     innerJoin: jest.fn(),
@@ -47,6 +50,11 @@ describe('PostsService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    config.get.mockImplementation((key: string) => {
+      if (key === 'EXTERNAL_EFFECTS_ENABLED') return 'true';
+      if (key === 'RESTORE_MODE') return 'false';
+      return undefined;
+    });
     for (const method of [
       qb.innerJoin,
       qb.select,
@@ -69,6 +77,7 @@ describe('PostsService', () => {
         { provide: CacheService, useValue: cache },
         { provide: NotificationQueueService, useValue: queue },
         { provide: OpenAiService, useValue: ai },
+        { provide: ConfigService, useValue: config },
       ],
     }).compile();
     service = module.get(PostsService);
@@ -245,6 +254,11 @@ describe('PostsService', () => {
       summaryStatus: 'PENDING',
     });
     expect(posts.save).toHaveBeenCalledTimes(2);
+    expect(config.get).toHaveBeenCalledWith('EXTERNAL_EFFECTS_ENABLED');
+    expect(ai.summarizePost).toHaveBeenCalledWith({
+      title: '제목',
+      content: '본문',
+    });
     expect(result).toMatchObject({
       summary: '요약',
       summaryStatus: 'COMPLETED',
@@ -256,6 +270,95 @@ describe('PostsService', () => {
       authorId: 1,
     });
   });
+
+  it('복원 모드가 아니어도 외부 작업이 꺼져 있으면 게시글을 일부 저장하지 않는다', async () => {
+    config.get.mockImplementation((key: string) => {
+      if (key === 'EXTERNAL_EFFECTS_ENABLED') return 'false';
+      if (key === 'RESTORE_MODE') return 'false';
+      return undefined;
+    });
+
+    const error: unknown = await service
+      .create(1, { title: '제목', content: '본문' })
+      .catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+    if (!(error instanceof ServiceUnavailableException)) {
+      throw new Error('Expected a 503 external effects rejection.');
+    }
+    expect(error.getStatus()).toBe(503);
+    expect(error.message).toBe(
+      '외부 작업이 비활성화되어 게시글 작성을 처리할 수 없습니다.',
+    );
+    for (const method of Object.values(posts)) {
+      expect(method).not.toHaveBeenCalled();
+    }
+    for (const method of Object.values(cache)) {
+      expect(method).not.toHaveBeenCalled();
+    }
+    expect(ai.summarizePost).not.toHaveBeenCalled();
+    expect(queue.addNewPostNotificationJob).not.toHaveBeenCalled();
+  });
+
+  it.each(['TRUE', '', undefined])(
+    '잘못된 외부 작업 설정 %s도 DB 접근 전에 거절한다',
+    async (externalEffectsEnabled) => {
+      config.get.mockImplementation((key: string) => {
+        if (key === 'EXTERNAL_EFFECTS_ENABLED') return externalEffectsEnabled;
+        if (key === 'RESTORE_MODE') return 'false';
+        return undefined;
+      });
+
+      await expect(
+        service.create(1, { title: '제목', content: '본문' }),
+      ).rejects.toThrow(
+        'EXTERNAL_EFFECTS_ENABLED는 true 또는 false로 설정해야 합니다.',
+      );
+      expect(posts.create).not.toHaveBeenCalled();
+      expect(posts.save).not.toHaveBeenCalled();
+      expect(ai.summarizePost).not.toHaveBeenCalled();
+      expect(queue.addNewPostNotificationJob).not.toHaveBeenCalled();
+      expect(cache.deleteByPattern).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { length: 20, status: 'SKIPPED', error: null },
+    { length: 120, status: 'FAILED', error: 'AI_SUMMARY_FAILED' },
+  ])(
+    '외부 작업이 켜져 있고 요약 결과가 없으면 기존 $status 처리를 유지한다',
+    async ({ length, status, error }) => {
+      const post = Object.assign(new Post(), {
+        id: 10,
+        authorId: 1,
+        title: '제목',
+        content: '가'.repeat(length),
+      });
+      posts.create.mockReturnValue(post);
+      posts.save.mockResolvedValue(post);
+      ai.summarizePost.mockResolvedValue(null);
+
+      const result = await service.create(1, {
+        title: post.title,
+        content: post.content,
+      });
+
+      expect(posts.save).toHaveBeenCalledTimes(2);
+      expect(ai.summarizePost).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
+        summary: null,
+        summaryStatus: status,
+        summaryError: error,
+        summaryGeneratedAt: null,
+      });
+      expect(cache.deleteByPattern).toHaveBeenCalledWith('posts:list:*');
+      expect(queue.addNewPostNotificationJob).toHaveBeenCalledWith({
+        postId: 10,
+        title: '제목',
+        authorId: 1,
+      });
+    },
+  );
 
   it('다른 작성자의 게시글은 삭제하지 않고 캐시도 유지한다', async () => {
     posts.findOneBy.mockResolvedValue(

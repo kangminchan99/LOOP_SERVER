@@ -3,8 +3,10 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { DataSource, QueryFailedError } from 'typeorm';
 import type { EntityManager } from 'typeorm';
+import { getRestoreMode } from '../../config/restore.config';
 import { CouponEventsRepository } from '../repositories/coupon-events.repository';
 
 export function postgresError(error: unknown): {
@@ -31,6 +33,7 @@ export class CouponTransactionsService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly events: CouponEventsRepository,
+    private readonly config: ConfigService,
   ) {}
 
   async run<T>(
@@ -40,6 +43,7 @@ export class CouponTransactionsService {
     if (!Number.isSafeInteger(userId) || userId <= 0 || userId > 2147483647) {
       throw new UnauthorizedException('잘못된 사용자 인증입니다.');
     }
+    const readOnly = getRestoreMode(this.config);
     const started = performance.now();
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -59,7 +63,13 @@ export class CouponTransactionsService {
                 `${Math.min(3000, remaining)}ms`,
               ],
             );
-            if (!(await this.events.findUserForKeyShare(manager, userId))) {
+            if (
+              !(await this.events.findUserForKeyShare(
+                manager,
+                userId,
+                readOnly,
+              ))
+            ) {
               throw new UnauthorizedException('존재하지 않는 계정입니다.');
             }
             return work(manager);

@@ -83,15 +83,16 @@ export class UserBlocksRepository {
     });
   }
 
-  // 트랜잭션 안에서 호출한다. 종료될 때까지 해당 계정 삭제를 대기시킨다.
+  // 기본은 계정 삭제를 대기시키고, 복원 목록 조회만 잠금을 생략한다.
   findUserForKeyShare(
     manager: EntityManager,
     userId: number,
+    readOnly = false,
   ): Promise<Pick<User, 'id'> | null> {
     return manager.findOne(User, {
       where: { id: userId },
       select: { id: true },
-      lock: { mode: 'for_key_share' },
+      ...(readOnly ? {} : { lock: { mode: 'for_key_share' as const } }),
     });
   }
 

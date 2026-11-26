@@ -1,19 +1,67 @@
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import {
+  InternalServerErrorException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import sharp from 'sharp';
 import { User } from '../../../users/entities/user.entity';
 import { UploadService } from './upload.service';
 
 jest.mock('@aws-sdk/s3-request-presigner', () => ({ getSignedUrl: jest.fn() }));
+jest.mock('sharp', () => ({ __esModule: true, default: jest.fn() }));
 
 describe('UploadService', () => {
   let service: UploadService;
+  let config: Record<string, unknown>;
   const sign = jest.mocked(getSignedUrl);
+  const optimizeImage = jest.mocked(sharp);
+  const send = jest.spyOn(
+    S3Client.prototype,
+    'send',
+  ) as unknown as jest.SpyInstance<Promise<unknown>, [unknown]>;
+  const usersRepository = {
+    findOne: jest.fn<Promise<User | null>, [{ where: { id: number } }]>(),
+    save: jest.fn<Promise<User>, [User]>(),
+  };
+  const imageProcessing = {
+    rotate: jest.fn(),
+    resize: jest.fn(),
+    webp: jest.fn(),
+    toBuffer: jest.fn<Promise<Buffer>, []>(),
+  };
+  const inputBuffer = Buffer.from('image bytes');
+  const optimizedBuffer = Buffer.from('optimized WebP bytes');
+  const file = {
+    originalname: 'avatar.png',
+    buffer: inputBuffer,
+    mimetype: 'image/png',
+  };
+
   beforeEach(async () => {
     sign.mockReset();
-    const config: Record<string, string | number> = {
+    sign.mockResolvedValue('https://example.com/signed');
+    send.mockReset();
+    send.mockResolvedValue({});
+    optimizeImage.mockReset();
+    imageProcessing.rotate.mockReset().mockReturnValue(imageProcessing);
+    imageProcessing.resize.mockReset().mockReturnValue(imageProcessing);
+    imageProcessing.webp.mockReset().mockReturnValue(imageProcessing);
+    imageProcessing.toBuffer.mockReset().mockResolvedValue(optimizedBuffer);
+    optimizeImage.mockReturnValue(imageProcessing as unknown as sharp.Sharp);
+    const user = Object.assign(new User(), { id: 42, profileImageUrl: null });
+    usersRepository.findOne.mockReset().mockResolvedValue(user);
+    usersRepository.save.mockReset().mockResolvedValue(user);
+    config = {
+      EXTERNAL_EFFECTS_ENABLED: 'true',
       AWS_REGION: 'ap-northeast-2',
       AWS_S3_BUCKET: 'test-bucket',
       AWS_ACCESS_KEY_ID: 'test-key',
@@ -23,7 +71,7 @@ describe('UploadService', () => {
     const module = await Test.createTestingModule({
       providers: [
         UploadService,
-        { provide: getRepositoryToken(User), useValue: {} },
+        { provide: getRepositoryToken(User), useValue: usersRepository },
         {
           provide: ConfigService,
           useValue: { get: (key: string) => config[key] },
@@ -32,29 +80,212 @@ describe('UploadService', () => {
     }).compile();
     service = module.get(UploadService);
   });
-  it('사진이 없으면 서명하지 않는다', async () => {
-    await expect(service.toSignedProfileImageUrl(null)).resolves.toBeNull();
-    expect(sign).not.toHaveBeenCalled();
+
+  afterAll(() => {
+    send.mockRestore();
   });
-  it('기존 외부 URL은 그대로 반환한다', async () => {
-    await expect(
-      service.toSignedProfileImageUrl('https://example.com/photo.jpg'),
-    ).resolves.toBe('https://example.com/photo.jpg');
+
+  const expectNoUploadWork = () => {
+    expect(optimizeImage).not.toHaveBeenCalled();
+    expect(imageProcessing.rotate).not.toHaveBeenCalled();
+    expect(imageProcessing.resize).not.toHaveBeenCalled();
+    expect(imageProcessing.webp).not.toHaveBeenCalled();
+    expect(imageProcessing.toBuffer).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(usersRepository.findOne).not.toHaveBeenCalled();
+    expect(usersRepository.save).not.toHaveBeenCalled();
     expect(sign).not.toHaveBeenCalled();
-  });
-  it('S3 키는 만료 시간이 있는 서명 URL로 변환한다', async () => {
-    sign.mockResolvedValue('https://example.com/signed');
-    await expect(
-      service.toSignedProfileImageUrl('profiles/test.webp'),
-    ).resolves.toBe('https://example.com/signed');
-    expect(sign).toHaveBeenCalledWith(
-      expect.any(S3Client),
-      expect.any(GetObjectCommand),
-      { expiresIn: 300 },
-    );
-    expect(sign.mock.calls[0][1].input).toEqual({
-      Bucket: 'test-bucket',
-      Key: 'profiles/test.webp',
+  };
+
+  describe('외부 작업이 비활성화된 경우에도 프로필 조회는 허용한다', () => {
+    beforeEach(() => {
+      config.EXTERNAL_EFFECTS_ENABLED = 'false';
     });
+
+    it('사진이 없으면 서명하지 않는다', async () => {
+      await expect(service.toSignedProfileImageUrl(null)).resolves.toBeNull();
+      expect(sign).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('기존 외부 URL은 그대로 반환한다', async () => {
+      await expect(
+        service.toSignedProfileImageUrl('https://example.com/photo.jpg'),
+      ).resolves.toBe('https://example.com/photo.jpg');
+      expect(sign).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('S3 키는 만료 시간이 있는 서명 URL로 변환한다', async () => {
+      sign.mockResolvedValue('https://example.com/signed');
+      await expect(
+        service.toSignedProfileImageUrl('profiles/test.webp'),
+      ).resolves.toBe('https://example.com/signed');
+      expect(sign).toHaveBeenCalledWith(
+        expect.any(S3Client),
+        expect.any(GetObjectCommand),
+        { expiresIn: 300 },
+      );
+      expect(sign.mock.calls[0][1].input).toEqual({
+        Bucket: 'test-bucket',
+        Key: 'profiles/test.webp',
+      });
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('프로필 이미지 업로드', () => {
+    it('false이면 파일 바이트 접근·이미지 처리·S3·DB·서명 전에 정확한 503으로 차단한다', async () => {
+      config.EXTERNAL_EFFECTS_ENABLED = 'false';
+      const readBuffer = jest.fn<Buffer, []>(() => {
+        throw new Error('이미지 바이트에 접근하면 안 됩니다.');
+      });
+      const unreadableFile = {
+        originalname: 'avatar.png',
+        mimetype: 'image/png',
+        get buffer(): Buffer {
+          return readBuffer();
+        },
+      };
+
+      const upload = service.uploadProfileImage(42, unreadableFile);
+
+      await expect(upload).rejects.toBeInstanceOf(ServiceUnavailableException);
+      await expect(upload).rejects.toMatchObject({
+        status: 503,
+        message: '외부 작업이 비활성화되어 S3 파일 변경을 차단했습니다.',
+      });
+      expect(readBuffer).not.toHaveBeenCalled();
+      expectNoUploadWork();
+    });
+
+    it.each([undefined, null, '', 'TRUE', ' true ', '1', true, false, 1, 0])(
+      '설정값 %p은 누락·오류로 처리하고 업로드 부수효과를 실행하지 않는다',
+      async (value) => {
+        if (value === undefined) {
+          delete config.EXTERNAL_EFFECTS_ENABLED;
+        } else {
+          config.EXTERNAL_EFFECTS_ENABLED = value;
+        }
+
+        await expect(service.uploadProfileImage(42, file)).rejects.toThrow(
+          'EXTERNAL_EFFECTS_ENABLED는 true 또는 false로 설정해야 합니다.',
+        );
+        expectNoUploadWork();
+      },
+    );
+
+    it('true이면 기존 1080·WebP 55 최적화 후 S3 저장·프로필 키 저장·GET 서명을 수행한다', async () => {
+      const result = await service.uploadProfileImage(42, file);
+
+      expect(result.key).toMatch(
+        /^profiles\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.webp$/,
+      );
+      expect(result.signedUrl).toBe('https://example.com/signed');
+      expect(optimizeImage).toHaveBeenCalledWith(inputBuffer);
+      expect(imageProcessing.rotate).toHaveBeenCalledWith();
+      expect(imageProcessing.resize).toHaveBeenCalledWith({
+        width: 1080,
+        height: 1080,
+        fit: 'inside',
+        withoutEnlargement: true,
+      });
+      expect(imageProcessing.webp).toHaveBeenCalledWith({
+        quality: 55,
+        effort: 4,
+      });
+      expect(imageProcessing.toBuffer).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+      const command: unknown = send.mock.calls[0][0];
+      expect(command).toBeInstanceOf(PutObjectCommand);
+      if (!(command instanceof PutObjectCommand)) {
+        throw new Error('S3 PutObjectCommand가 필요합니다.');
+      }
+      expect(command.input).toEqual({
+        Bucket: 'test-bucket',
+        Key: result.key,
+        Body: optimizedBuffer,
+        ContentType: 'image/webp',
+      });
+      expect(usersRepository.findOne).toHaveBeenCalledWith({
+        where: { id: 42 },
+      });
+      expect(usersRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 42, profileImageUrl: result.key }),
+      );
+      expect(sign).toHaveBeenCalledWith(
+        expect.any(S3Client),
+        expect.any(GetObjectCommand),
+        { expiresIn: 300 },
+      );
+      expect(sign.mock.calls[0][1].input).toEqual({
+        Bucket: 'test-bucket',
+        Key: result.key,
+      });
+      expect(send.mock.invocationCallOrder[0]).toBeLessThan(
+        usersRepository.findOne.mock.invocationCallOrder[0],
+      );
+      expect(usersRepository.save.mock.invocationCallOrder[0]).toBeLessThan(
+        sign.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('업로드 후 사용자가 없으면 기존 404를 유지하고 저장·서명하지 않는다', async () => {
+      usersRepository.findOne.mockResolvedValue(null);
+      const upload = service.uploadProfileImage(42, file);
+
+      await expect(upload).rejects.toBeInstanceOf(NotFoundException);
+      await expect(upload).rejects.toMatchObject({
+        status: 404,
+        message: '유저를 찾을 수 없습니다.',
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(usersRepository.save).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it.each(['image', 's3', 'lookup', 'save', 'sign'] as const)(
+      '%s 실패는 내부 정보를 노출하지 않는 기존 500으로 변환한다',
+      async (failureStage) => {
+        const failure = new Error('private-account/test-bucket/internal-key');
+        switch (failureStage) {
+          case 'image':
+            imageProcessing.toBuffer.mockRejectedValue(failure);
+            break;
+          case 's3':
+            send.mockRejectedValue(failure);
+            break;
+          case 'lookup':
+            usersRepository.findOne.mockRejectedValue(failure);
+            break;
+          case 'save':
+            usersRepository.save.mockRejectedValue(failure);
+            break;
+          case 'sign':
+            sign.mockRejectedValue(failure);
+            break;
+        }
+
+        const upload = service.uploadProfileImage(42, file);
+
+        await expect(upload).rejects.toBeInstanceOf(
+          InternalServerErrorException,
+        );
+        await expect(upload).rejects.toMatchObject({
+          status: 500,
+          message: '이미지 업로드에 실패했습니다.',
+        });
+        if (failureStage === 'image') {
+          expect(send).not.toHaveBeenCalled();
+        }
+        if (failureStage === 'image' || failureStage === 's3') {
+          expect(usersRepository.findOne).not.toHaveBeenCalled();
+        }
+        if (failureStage !== 'sign') {
+          expect(sign).not.toHaveBeenCalled();
+        }
+      },
+    );
   });
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -103,6 +103,12 @@ describe('관리자 쿠폰 이벤트 + PostgreSQL + JWT 통합', () => {
 
     module = await Test.createTestingModule({
       imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          ignoreEnvFile: true,
+          ignoreEnvVars: true,
+          load: [() => ({ JWT_SECRET: secret, RESTORE_MODE: 'false' })],
+        }),
         TypeOrmModule.forRootAsync({
           useFactory: () => ({ ...source.options, retryAttempts: 1 }),
           dataSourceFactory: () => Promise.resolve(source),
@@ -115,7 +121,10 @@ describe('관리자 쿠폰 이벤트 + PostgreSQL + JWT 통합', () => {
         JwtStrategy,
         {
           provide: ConfigService,
-          useValue: new ConfigService({ JWT_SECRET: secret }),
+          useValue: new ConfigService({
+            JWT_SECRET: secret,
+            RESTORE_MODE: 'false',
+          }),
         },
       ],
     }).compile();

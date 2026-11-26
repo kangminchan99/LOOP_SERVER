@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { ConfigService } from '@nestjs/config';
+import { getRestoreMode } from '../../config/restore.config';
 import { PostAudioAttachmentsRepository } from '../repositories/post-audio-attachments.repository';
 import { UploadService } from './upload/upload.service';
 
@@ -19,10 +21,13 @@ export class PostAudioCleanupService {
     private readonly dataSource: DataSource,
     private readonly attachmentsRepository: PostAudioAttachmentsRepository,
     private readonly storageService: UploadService,
+    private readonly config: ConfigService,
   ) {}
 
   // 같은 프로세스에서 이미 실행 중이면 이번 호출은 건너뛴다.
   async runBatch(): Promise<PostAudioCleanupResult | null> {
+    // 복원 원장 대사가 끝나기 전에는 조회·상태 변경·정리를 모두 건너뛴다.
+    if (getRestoreMode(this.config)) return null;
     if (this.running) return null;
 
     this.running = true;

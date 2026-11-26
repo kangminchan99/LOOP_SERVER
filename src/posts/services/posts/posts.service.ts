@@ -2,11 +2,14 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { OpenAiService } from '../../../ai/services/open-ai/open-ai.service';
 import { CacheService } from '../../../cache/cache.service';
+import { getExternalEffectsEnabled } from '../../../config/external-effects.config';
 import { NotificationQueueService } from '../../../queues/notification-queue/services/notification-queue/notification-queue.service';
 import { UserBlock } from '../../../user-blocks/entities/user-block.entity';
 import { User } from '../../../users/entities/user.entity';
@@ -25,6 +28,7 @@ export class PostsService {
     private readonly notificationQueueService: NotificationQueueService,
     private readonly cacheService: CacheService,
     private readonly openAiService: OpenAiService,
+    private readonly configService: ConfigService,
   ) {}
 
   private async invalidatePostListCache(): Promise<void> {
@@ -32,6 +36,13 @@ export class PostsService {
   }
 
   async create(authorId: number, dto: CreatePostDto): Promise<Post> {
+    // AI 차단으로 일부 게시글만 저장되지 않도록 쓰기 전에 확인한다.
+    if (!getExternalEffectsEnabled(this.configService)) {
+      throw new ServiceUnavailableException(
+        '외부 작업이 비활성화되어 게시글 작성을 처리할 수 없습니다.',
+      );
+    }
+
     const post = this.postsRepository.create({
       title: dto.title.trim(),
       content: dto.content.trim(),

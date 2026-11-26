@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { createValidationPipe } from './common/pipes/create-validation-pipe';
+import { getRestoreMode } from './config/restore.config';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -29,6 +30,11 @@ async function bootstrap() {
     credentials: true,
   });
 
-  await app.listen(process.env.PORT ?? 3000);
+  // 복원 검증 서버는 기본적으로 외부 네트워크에 공개하지 않는다.
+  if (getRestoreMode(configService)) {
+    await app.listen(process.env.PORT ?? 3000, '127.0.0.1');
+  } else {
+    await app.listen(process.env.PORT ?? 3000);
+  }
 }
 void bootstrap();

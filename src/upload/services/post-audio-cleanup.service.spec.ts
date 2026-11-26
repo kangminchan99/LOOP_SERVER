@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { PostAudioAttachment } from '../entities/post-audio-attachment.entity';
 import { PostAudioAttachmentsRepository } from '../repositories/post-audio-attachments.repository';
@@ -8,6 +9,7 @@ import { UploadService } from './upload/upload.service';
 
 describe('PostAudioCleanupService', () => {
   let service: PostAudioCleanupService;
+  const restoreMode = jest.fn<unknown, [string]>();
   const warn = jest.fn<void, [string]>();
   const dataSource = { manager: {} };
   const first = Object.assign(new PostAudioAttachment(), {
@@ -38,6 +40,7 @@ describe('PostAudioCleanupService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    restoreMode.mockReturnValue(undefined);
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(warn);
     repository.findExpiredUnattached.mockResolvedValue([first]);
     repository.markExpiredForDeletion.mockResolvedValue(true);
@@ -47,6 +50,7 @@ describe('PostAudioCleanupService', () => {
     const module = await Test.createTestingModule({
       providers: [
         PostAudioCleanupService,
+        { provide: ConfigService, useValue: { get: restoreMode } },
         { provide: DataSource, useValue: dataSource },
         { provide: PostAudioAttachmentsRepository, useValue: repository },
         { provide: UploadService, useValue: storage },
@@ -56,6 +60,16 @@ describe('PostAudioCleanupService', () => {
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  it('복원 모드에서는 원장 조회·변경·S3 삭제를 시작하지 않는다', async () => {
+    restoreMode.mockReturnValue('true');
+    await expect(service.runBatch()).resolves.toBeNull();
+    expect(repository.findExpiredUnattached).not.toHaveBeenCalled();
+    expect(repository.markExpiredForDeletion).not.toHaveBeenCalled();
+    expect(repository.deleteAfterStorageCleanup).not.toHaveBeenCalled();
+    expect(repository.scheduleCleanupRetry).not.toHaveBeenCalled();
+    expect(storage.deletePostAudioFile).not.toHaveBeenCalled();
+  });
 
   it('후보가 없으면 삭제 요청 없이 빈 결과를 반환한다', async () => {
     repository.findExpiredUnattached.mockResolvedValueOnce([]);

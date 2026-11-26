@@ -32,15 +32,16 @@ export class CouponEventsRepository {
     return query.getMany();
   }
 
-  // 계정 삭제만 대기시킨다. 다른 사용자의 계정이나 일반 프로필 수정은 막지 않는다.
+  // 기본은 계정 삭제를 대기시키고, 복원 조회만 잠금을 생략한다.
   findUserForKeyShare(
     manager: EntityManager,
     id: number,
+    readOnly = false,
   ): Promise<User | null> {
     return manager.findOne(User, {
       where: { id },
       select: { id: true },
-      lock: { mode: 'for_key_share' },
+      ...(readOnly ? {} : { lock: { mode: 'for_key_share' as const } }),
     });
   }
 

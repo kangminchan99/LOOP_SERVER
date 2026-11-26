@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { PostAudioAttachment } from '../entities/post-audio-attachment.entity';
 import { PostAudioAttachmentsRepository } from '../repositories/post-audio-attachments.repository';
@@ -13,6 +14,7 @@ import { UploadService } from './upload/upload.service';
 
 describe('PostAudioUploadService', () => {
   let service: PostAudioUploadService;
+  const restoreMode = jest.fn<unknown, [string]>();
 
   const ownerId = 1;
   const attachmentId = '77f552b2-12cb-49ea-8c48-a79ca73bb659';
@@ -50,6 +52,7 @@ describe('PostAudioUploadService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    restoreMode.mockReturnValue(undefined);
 
     validation.validate.mockResolvedValue(checked);
 
@@ -70,6 +73,7 @@ describe('PostAudioUploadService', () => {
     const module = await Test.createTestingModule({
       providers: [
         PostAudioUploadService,
+        { provide: ConfigService, useValue: { get: restoreMode } },
         { provide: DataSource, useValue: dataSource },
         {
           provide: PostAudioAttachmentsRepository,
@@ -84,6 +88,18 @@ describe('PostAudioUploadService', () => {
     }).compile();
 
     service = module.get(PostAudioUploadService);
+  });
+
+  it('복원 모드에서는 검사·DB 원장·S3 변경 전에 차단한다', async () => {
+    restoreMode.mockReturnValue('true');
+    await expect(service.upload(ownerId, buffer)).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    expect(validation.validate).not.toHaveBeenCalled();
+    expect(attachments.createUploading).not.toHaveBeenCalled();
+    expect(attachments.markReady).not.toHaveBeenCalled();
+    expect(attachments.markUploadForDeletion).not.toHaveBeenCalled();
+    expect(storage.uploadPostAudioFile).not.toHaveBeenCalled();
   });
 
   it('검증 → DB 기록 → S3 저장 → READY 순서로 실행한다', async () => {

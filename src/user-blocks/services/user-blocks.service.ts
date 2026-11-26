@@ -6,7 +6,9 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { DataSource, EntityManager, QueryFailedError } from 'typeorm';
+import { getRestoreMode } from '../../config/restore.config';
 import {
   GetUserBlocksQueryDto,
   parseUserBlockCursor,
@@ -24,6 +26,8 @@ export class UserBlocksService {
 
     // 차단 관계의 조회·저장·삭제
     private readonly blocksRepository: UserBlocksRepository,
+
+    private readonly config: ConfigService,
   ) {}
 
   async block(
@@ -111,12 +115,14 @@ export class UserBlocksService {
   ): Promise<UserBlockListPageDto> {
     // 1. 요청받은 커서를 검증하고 날짜·ID로 변환
     const cursor = parseUserBlockCursor(query.cursor);
+    const readOnly = getRestoreMode(this.config);
 
     return this.runTransaction(async (manager) => {
       // 2. 로그인한 계정 확인
       const blocker = await this.blocksRepository.findUserForKeyShare(
         manager,
         blockerId,
+        readOnly,
       );
 
       if (!blocker) {
