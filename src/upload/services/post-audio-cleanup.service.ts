@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { DataSource } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
+import { DataSource } from 'typeorm';
+import { getExternalEffectsEnabled } from '../../config/external-effects.config';
 import { getRestoreMode } from '../../config/restore.config';
 import { PostAudioAttachmentsRepository } from '../repositories/post-audio-attachments.repository';
 import { UploadService } from './upload/upload.service';
@@ -26,8 +27,13 @@ export class PostAudioCleanupService {
 
   // 같은 프로세스에서 이미 실행 중이면 이번 호출은 건너뛴다.
   async runBatch(): Promise<PostAudioCleanupResult | null> {
-    // 복원 원장 대사가 끝나기 전에는 조회·상태 변경·정리를 모두 건너뛴다.
+    // 복원 검증 중에는 정리하지 않는다.
     if (getRestoreMode(this.config)) return null;
+
+    // 외부 작업을 껐으면 DB 조회·변경과 S3 삭제 전에 중단한다.
+    if (!getExternalEffectsEnabled(this.config)) return null;
+
+    // 같은 프로세스에서 중복 실행하지 않는다.
     if (this.running) return null;
 
     this.running = true;

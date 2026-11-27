@@ -2,6 +2,9 @@ import { ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import type { EntityManager } from 'typeorm';
+import { PostAudioAttachmentsRepository } from '../../../upload/repositories/post-audio-attachments.repository';
 import { OpenAiService } from '../../../ai/services/open-ai/open-ai.service';
 import { CacheService } from '../../../cache/cache.service';
 import { NotificationQueueService } from '../../../queues/notification-queue/services/notification-queue/notification-queue.service';
@@ -26,6 +29,12 @@ describe('PostsService', () => {
   const queue = { addNewPostNotificationJob: jest.fn() };
   const ai = { summarizePost: jest.fn() };
   const config = { get: jest.fn<unknown, [string]>() };
+  const audioRepository = { findAttachedByPostId: jest.fn() };
+  const manager = { getRepository: () => posts };
+  const transaction = jest.fn<
+    Promise<unknown>,
+    [(manager: EntityManager) => Promise<unknown>]
+  >();
   // DB 대신 조회 결과를 제공하되, 쿼리 조건과 페이지 계산은 실제 로직을 검증한다.
   const qb = {
     innerJoin: jest.fn(),
@@ -50,6 +59,9 @@ describe('PostsService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    transaction.mockImplementation((work) =>
+      work({ getRepository: () => posts } as unknown as EntityManager),
+    );
     config.get.mockImplementation((key: string) => {
       if (key === 'EXTERNAL_EFFECTS_ENABLED') return 'true';
       if (key === 'RESTORE_MODE') return 'false';
@@ -78,6 +90,8 @@ describe('PostsService', () => {
         { provide: NotificationQueueService, useValue: queue },
         { provide: OpenAiService, useValue: ai },
         { provide: ConfigService, useValue: config },
+        { provide: DataSource, useValue: { transaction, manager } },
+        { provide: PostAudioAttachmentsRepository, useValue: audioRepository },
       ],
     }).compile();
     service = module.get(PostsService);
@@ -99,6 +113,56 @@ describe('PostsService', () => {
     await expect(service.findOne(10)).resolves.toBe(post);
     expect(qb.andWhere).not.toHaveBeenCalled();
     expect(posts.findOneBy).not.toHaveBeenCalled();
+  });
+
+  it('상세에서 조회 권한을 먼저 확인한 뒤 음성 길이만 반환한다', async () => {
+    const post = Object.assign(new Post(), { id: 10, authorId: 2 });
+    qb.getOne.mockResolvedValue(post);
+    audioRepository.findAttachedByPostId.mockResolvedValue({
+      durationMs: 5000,
+      objectKey: 'post-audio/private.m4a',
+    });
+    await expect(service.findDetail(10, 42)).resolves.toEqual({
+      post,
+      audio: { durationMs: 5000 },
+    });
+    expect(audioRepository.findAttachedByPostId).toHaveBeenCalledWith(
+      manager,
+      10,
+    );
+    expect(qb.getOne.mock.invocationCallOrder[0]).toBeLessThan(
+      audioRepository.findAttachedByPostId.mock.invocationCallOrder[0],
+    );
+    expect(cache.getJson).not.toHaveBeenCalled();
+    expect(cache.setJson).not.toHaveBeenCalled();
+  });
+
+  it('조회할 수 없는 상세에서는 음성 Repository도 호출하지 않는다', async () => {
+    qb.getOne.mockResolvedValue(null);
+    await expect(service.findDetail(10, 42)).rejects.toThrow(
+      '게시글을 찾을 수 없습니다.',
+    );
+    expect(audioRepository.findAttachedByPostId).not.toHaveBeenCalled();
+  });
+
+  it('연결된 음성이 없으면 audio는 null이다', async () => {
+    const post = Object.assign(new Post(), { id: 10 });
+    qb.getOne.mockResolvedValue(post);
+    audioRepository.findAttachedByPostId.mockResolvedValue(null);
+    await expect(service.findDetail(10)).resolves.toEqual({
+      post,
+      audio: null,
+    });
+  });
+
+  it('연결된 음성의 길이가 누락되면 없는 음성으로 처리하지 않는다', async () => {
+    qb.getOne.mockResolvedValue(Object.assign(new Post(), { id: 10 }));
+    audioRepository.findAttachedByPostId.mockResolvedValue({
+      durationMs: null,
+    });
+    await expect(service.findDetail(10)).rejects.toThrow(
+      '음성 첨부 정보를 확인할 수 없습니다.',
+    );
   });
 
   it('로그인 목록은 공용 캐시를 읽거나 개인 조회 결과로 덮어쓰지 않는다', async () => {

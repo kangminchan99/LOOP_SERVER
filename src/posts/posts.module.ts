@@ -6,6 +6,7 @@ import { NotificationQueueModule } from '../queues/notification-queue/notificati
 import { PostsController } from './controllers/posts/posts.controller';
 import { Post } from './entities/post.entity';
 import { PostsService } from './services/posts/posts.service';
+import { UploadModule } from '../upload/upload.module';
 
 @Module({
   imports: [
@@ -13,6 +14,7 @@ import { PostsService } from './services/posts/posts.service';
     TypeOrmModule.forFeature([Post]),
     NotificationQueueModule,
     AiModule,
+    UploadModule,
   ],
   providers: [PostsService],
   controllers: [PostsController],

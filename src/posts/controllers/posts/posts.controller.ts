@@ -115,9 +115,10 @@ export class PostsController {
     @Param('id', ParseIntPipe) id: number,
     @OptionalCurrentUser() viewerId: number | undefined,
   ): Promise<PostResponseDto> {
-    const post = await this.postsService.findOne(id, viewerId);
+    // 게시글 조회 권한 확인 후 음성 정보까지 가져온다.
+    const { post, audio } = await this.postsService.findDetail(id, viewerId);
 
-    return PostResponseDto.fromEntity(post);
+    return PostResponseDto.fromEntity(post, audio);
   }
 
   // 게시글 삭제 DELETE /posts/:id

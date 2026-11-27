@@ -40,7 +40,9 @@ describe('PostAudioCleanupService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
-    restoreMode.mockReturnValue(undefined);
+    restoreMode.mockImplementation((key) =>
+      key === 'EXTERNAL_EFFECTS_ENABLED' ? 'true' : undefined,
+    );
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(warn);
     repository.findExpiredUnattached.mockResolvedValue([first]);
     repository.markExpiredForDeletion.mockResolvedValue(true);
@@ -70,6 +72,51 @@ describe('PostAudioCleanupService', () => {
     expect(repository.scheduleCleanupRetry).not.toHaveBeenCalled();
     expect(storage.deletePostAudioFile).not.toHaveBeenCalled();
   });
+
+  it('외부 작업 비활성화 시 DB 조회·변경·재시도와 S3 삭제를 모두 건너뛴다', async () => {
+    restoreMode.mockImplementation((key) =>
+      key === 'EXTERNAL_EFFECTS_ENABLED' ? 'false' : undefined,
+    );
+    await expect(service.runBatch()).resolves.toBeNull();
+    for (const method of Object.values(repository)) {
+      expect(method).not.toHaveBeenCalled();
+    }
+    expect(storage.deletePostAudioFile).not.toHaveBeenCalled();
+    // 건너뛴 호출이 실행 잠금을 남기지 않는다.
+    restoreMode.mockImplementation((key) =>
+      key === 'EXTERNAL_EFFECTS_ENABLED' ? 'true' : undefined,
+    );
+    await expect(service.runBatch()).resolves.toEqual({
+      scanned: 1,
+      deleted: 1,
+      skipped: 0,
+      failed: 0,
+    });
+  });
+
+  it.each<{ value: unknown }>([
+    { value: undefined },
+    { value: null },
+    { value: '' },
+    { value: 'TRUE' },
+    { value: 'false ' },
+    { value: true },
+    { value: false },
+  ])(
+    '잘못된 외부 작업 설정 $value는 데이터 접근 전에 실패한다',
+    async ({ value }) => {
+      restoreMode.mockImplementation((key) =>
+        key === 'EXTERNAL_EFFECTS_ENABLED' ? value : undefined,
+      );
+      await expect(service.runBatch()).rejects.toThrow(
+        'EXTERNAL_EFFECTS_ENABLED는 true 또는 false로 설정해야 합니다.',
+      );
+      for (const method of Object.values(repository)) {
+        expect(method).not.toHaveBeenCalled();
+      }
+      expect(storage.deletePostAudioFile).not.toHaveBeenCalled();
+    },
+  );
 
   it('후보가 없으면 삭제 요청 없이 빈 결과를 반환한다', async () => {
     repository.findExpiredUnattached.mockResolvedValueOnce([]);

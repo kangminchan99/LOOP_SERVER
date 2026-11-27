@@ -28,8 +28,12 @@ function findNodes<T extends ts.Node>(
   return matches;
 }
 
-function getValueImport(importedName: string, modulePath: string): string {
-  const matches = source.statements
+function getValueImport(
+  importedName: string,
+  modulePath: string,
+  target = source,
+): string {
+  const matches = target.statements
     .filter(ts.isImportDeclaration)
     .flatMap((declaration) => {
       const clause = declaration.importClause;
@@ -75,11 +79,15 @@ function asObject(expression: ts.Expression): ts.ObjectLiteralExpression {
   return expression as ts.ObjectLiteralExpression;
 }
 
-function getModuleArray(name: string): ts.ArrayLiteralExpression {
-  const moduleName = getValueImport('Module', '@nestjs/common');
-  const classes = source.statements.filter(
+function getModuleArray(
+  name: string,
+  target = source,
+  className = 'AppModule',
+): ts.ArrayLiteralExpression {
+  const moduleName = getValueImport('Module', '@nestjs/common', target);
+  const classes = target.statements.filter(
     (statement): statement is ts.ClassDeclaration =>
-      ts.isClassDeclaration(statement) && statement.name?.text === 'AppModule',
+      ts.isClassDeclaration(statement) && statement.name?.text === className,
   );
   expect(classes).toHaveLength(1);
 
@@ -112,6 +120,64 @@ function getBullRootCall(): ts.CallExpression {
 }
 
 describe('AppModule의 Worker 정적 배선', () => {
+  it('음성 정리 큐 모듈을 실제 AppModule imports에 한 번만 연결한다', () => {
+    const moduleName = getValueImport(
+      'PostAudioCleanupQueueModule',
+      './queues/post-audio-cleanup-queue/post-audio-cleanup-queue.module',
+    );
+    expect(
+      getModuleArray('imports').elements.filter(
+        (item) => ts.isIdentifier(item) && item.text === moduleName,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('음성 큐 모듈이 Processor와 스케줄 서비스를 등록하고 서비스를 공개한다', () => {
+    const path = resolve(
+      __dirname,
+      '../queues/post-audio-cleanup-queue/post-audio-cleanup-queue.module.ts',
+    );
+    const target = ts.createSourceFile(
+      path,
+      readFileSync(path, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+    const serviceName = getValueImport(
+      'PostAudioCleanupQueueService',
+      './services/post-audio-cleanup-queue.service',
+      target,
+    );
+    const processorName = getValueImport(
+      'PostAudioCleanupProcessor',
+      './processors/post-audio-cleanup.processor',
+      target,
+    );
+    const providers = getModuleArray(
+      'providers',
+      target,
+      'PostAudioCleanupQueueModule',
+    );
+    for (const name of [serviceName, processorName]) {
+      expect(
+        providers.elements.filter(
+          (item) => ts.isIdentifier(item) && item.text === name,
+        ),
+      ).toHaveLength(1);
+    }
+    const exports = getModuleArray(
+      'exports',
+      target,
+      'PostAudioCleanupQueueModule',
+    );
+    expect(
+      exports.elements.filter(
+        (item) => ts.isIdentifier(item) && item.text === serviceName,
+      ),
+    ).toHaveLength(1);
+  });
+
   it('BullModule.forRootAsync를 한 번만 호출하고 실제 모듈 imports에 등록한다', () => {
     const call = getBullRootCall();
 

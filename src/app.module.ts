@@ -31,6 +31,7 @@ import { UploadModule } from './upload/upload.module';
 import { UserBlocksModule } from './user-blocks/user-blocks.module';
 import { UsersModule } from './users/users.module';
 import { WorkerStartupService } from './queues/services/worker-startup.service';
+import { PostAudioCleanupQueueModule } from './queues/post-audio-cleanup-queue/post-audio-cleanup-queue.module';
 
 @Module({
   imports: [
@@ -85,6 +86,8 @@ import { WorkerStartupService } from './queues/services/worker-startup.service';
     AttendanceModule,
     NotificationsModule,
     NotificationQueueModule,
+    // 음성 정리 큐와 관련 서비스를 서버에 연결한다.
+    PostAudioCleanupQueueModule,
     CommentsModule,
     AiModule,
     AdminModule,

@@ -24,6 +24,10 @@ import { UserBlock } from '../../src/user-blocks/entities/user-block.entity';
 import { UserBlocksRepository } from '../../src/user-blocks/repositories/user-blocks-repository';
 import { UserBlocksService } from '../../src/user-blocks/services/user-blocks.service';
 import type { PostListPageDto } from '../../src/posts/dto/post-list-page.dto';
+import { PostAudioAttachmentsRepository } from '../../src/upload/repositories/post-audio-attachments.repository';
+import { PostAudioAttachment } from '../../src/upload/entities/post-audio-attachment.entity';
+import { PostAudioAttachmentStatus } from '../../src/upload/types/post-audio-attachment-status';
+import type { PostResponseDto } from '../../src/posts/dto/post-response.dto';
 
 // AppModule과 .env를 읽지 않는다. 개발 DB/Redis로 연결되는 것을 방지한다.
 const schema = `integration_${randomUUID().replaceAll('-', '')}`;
@@ -65,16 +69,20 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
       password: 'loop_test_only',
       database: 'loop_integration_test',
       schema,
-      entities: [User, Post, UserBlock],
+      entities: [User, Post, UserBlock, PostAudioAttachment],
       synchronize: false,
+      installExtensions: false,
       extra: {
         max: 8,
         connectionTimeoutMillis: 3000,
-        // 차단 Repository의 raw SQL도 실행별 테스트 스키마로 한정한다.
-        options: `-c search_path=${schema}`,
+        // 테스트 테이블을 우선하고 UUID 확장은 public에서 찾는다.
+        options: `-c search_path=${schema},public`,
       },
     });
     await source.initialize();
+    await source.query(
+      'CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public',
+    );
     // 테스트 실행마다 새로운 스키마를 사용한다. 기존 테이블을 초기화하지 않는다.
     await source.query(`CREATE SCHEMA "${schema}"`);
     await source.synchronize();
@@ -86,6 +94,7 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
       providers: [
         JwtStrategy,
         PostsService,
+        PostAudioAttachmentsRepository,
         UserBlocksService,
         UserBlocksRepository,
         CacheService,
@@ -114,6 +123,7 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
     cache = module.get(CacheService);
     service = module.get(PostsService);
     app = module.createNestApplication<INestApplication<App>>();
+    app.useLogger(false);
     app.useGlobalPipes(createValidationPipe());
     await app.init();
     await app.listen(0, '127.0.0.1');
@@ -121,6 +131,11 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
 
   beforeEach(async () => {
     await cache.deleteByPattern('posts:list:*');
+    await source
+      .getRepository(PostAudioAttachment)
+      .createQueryBuilder()
+      .delete()
+      .execute();
     await posts.createQueryBuilder().delete().execute();
     await source.getRepository(User).createQueryBuilder().delete().execute();
     const user = await source
@@ -406,6 +421,118 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
         .set('Authorization', authHeader(authorId))
         .expect(200);
       expect(await posts.findOneBy({ id: body.id })).toBeNull();
+    });
+  });
+
+  describe('음성 메타데이터 상세 HTTP API', () => {
+    const http = () => request(app!.getHttpServer());
+    const objectKey = 'post-audio/private-detail-only.m4a';
+
+    async function attach(
+      status = PostAudioAttachmentStatus.ATTACHED,
+      durationMs: number | null = 5000,
+    ) {
+      return source.getRepository(PostAudioAttachment).save({
+        ownerId: authorId,
+        objectKey,
+        postId: expectedIds[0],
+        status,
+        durationMs,
+        sizeBytes: 100,
+        // 연결 기한이 지나도 연결된 음성의 조회를 막으면 안 된다.
+        expiresAt: new Date('2020-01-01T00:00:00Z'),
+      });
+    }
+
+    it('음성이 없으면 null을 포함하고 응답 캐시를 금지한다', async () => {
+      const response = await http().get(`/posts/${expectedIds[0]}`).expect(200);
+      expect((response.body as PostResponseDto).audio).toBeNull();
+      expect(response.headers['cache-control']).toBe('private, no-store');
+    });
+
+    it.each([false, true])(
+      '익명/인증 조회(%s)는 길이만 반환하고 내부 저장 정보는 노출하지 않는다',
+      async (authenticated) => {
+        await attach();
+        const get = http().get(`/posts/${expectedIds[0]}`);
+        if (authenticated) get.set('Authorization', authHeader(authorId));
+        const response = await get.expect(200);
+        expect((response.body as PostResponseDto).audio).toEqual({
+          durationMs: 5000,
+        });
+        expect(JSON.stringify(response.body)).not.toContain(objectKey);
+        expect((response.body as PostResponseDto).audio).not.toHaveProperty(
+          'url',
+        );
+        expect(response.headers['cache-control']).toBe('private, no-store');
+      },
+    );
+
+    it.each([
+      PostAudioAttachmentStatus.UPLOADING,
+      PostAudioAttachmentStatus.READY,
+      PostAudioAttachmentStatus.DELETING,
+    ])('연결 완료가 아닌 %s 음성은 내려주지 않는다', async (status) => {
+      await attach(status);
+      const response = await http().get(`/posts/${expectedIds[0]}`).expect(200);
+      expect((response.body as PostResponseDto).audio).toBeNull();
+    });
+
+    it('차단된 작성자의 음성은 조회하지 않고 존재하지 않는 글과 같은 404를 반환한다', async () => {
+      await attach();
+      const viewer = await source
+        .getRepository(User)
+        .save({ nickname: '차단 조회자' });
+      await source
+        .getRepository(UserBlock)
+        .save({ blockerId: viewer.id, blockedUserId: authorId });
+      const lookup = jest.spyOn(
+        module!.get(PostAudioAttachmentsRepository),
+        'findAttachedByPostId',
+      );
+      const hidden = await http()
+        .get(`/posts/${expectedIds[0]}`)
+        .set('Authorization', authHeader(viewer.id))
+        .expect(404);
+      const missing = await http()
+        .get('/posts/2147483647')
+        .set('Authorization', authHeader(viewer.id))
+        .expect(404);
+      expect(hidden.body).toEqual(missing.body);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(JSON.stringify(hidden.body)).not.toContain(objectKey);
+    });
+
+    it('삭제된 글은 첨부 원장이 남아 있어도 404다', async () => {
+      await attach();
+      await posts.delete(expectedIds[0]);
+      const lookup = jest.spyOn(
+        module!.get(PostAudioAttachmentsRepository),
+        'findAttachedByPostId',
+      );
+      await http().get(`/posts/${expectedIds[0]}`).expect(404);
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
+    it('상세 정보는 공용 캐시에 저장하지 않고 목록·검색에도 음성을 섞지 않는다', async () => {
+      await attach();
+      const read = jest.spyOn(cache, 'getJson');
+      const write = jest.spyOn(cache, 'setJson');
+      await http().get(`/posts/${expectedIds[0]}`).expect(200);
+      expect(read).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      for (const path of ['/posts?limit=20', '/posts/search?keyword=테스트']) {
+        const response = await http().get(encodeURI(path)).expect(200);
+        for (const item of (response.body as PostListPageDto).items)
+          expect(item).not.toHaveProperty('audio');
+        expect(JSON.stringify(response.body)).not.toContain(objectKey);
+      }
+    });
+
+    it('연결 음성의 검증 정보가 누락됐으면 경로를 노출하지 않는 500이다', async () => {
+      await attach(PostAudioAttachmentStatus.ATTACHED, null);
+      const response = await http().get(`/posts/${expectedIds[0]}`).expect(500);
+      expect(JSON.stringify(response.body)).not.toContain(objectKey);
     });
   });
 

@@ -23,6 +23,11 @@ import { UploadService } from './services/upload/upload.service';
   ],
   controllers: [UploadController],
   // 다른 모듈에서도 기존 업로드 서비스와 정리 서비스를 사용한다.
-  exports: [UploadService, PostAudioCleanupService],
+  exports: [
+    UploadService,
+    PostAudioCleanupService,
+    // 게시글 서비스에서도 첨부 조회·연결에 사용한다.
+    PostAudioAttachmentsRepository,
+  ],
 })
 export class UploadModule {}

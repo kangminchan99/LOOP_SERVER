@@ -12,6 +12,7 @@ describe('PostsController', () => {
     findListItems: jest.fn(),
     searchListItems: jest.fn(),
     findOne: jest.fn(),
+    findDetail: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -66,12 +67,13 @@ describe('PostsController', () => {
         createdAt: new Date('2026-10-27T03:00:00.000Z'),
         updatedAt: new Date('2026-10-27T03:00:00.000Z'),
       });
-      service.findOne.mockResolvedValue(post);
+      service.findDetail.mockResolvedValue({ post, audio: null });
 
       await expect(controller.findOne(10, viewerId)).resolves.toEqual(
-        PostResponseDto.fromEntity(post),
+        PostResponseDto.fromEntity(post, null),
       );
-      expect(service.findOne).toHaveBeenCalledWith(10, viewerId);
+      expect(service.findDetail).toHaveBeenCalledWith(10, viewerId);
+      expect(service.findOne).not.toHaveBeenCalled();
     },
   );
 
@@ -83,7 +85,7 @@ describe('PostsController', () => {
   });
 
   it('상세 조회의 404를 빈 상세 응답으로 바꾸지 않는다', async () => {
-    service.findOne.mockRejectedValue(
+    service.findDetail.mockRejectedValue(
       new NotFoundException('게시글을 찾을 수 없습니다.'),
     );
     await expect(controller.findOne(10, 42)).rejects.toBeInstanceOf(

@@ -1,5 +1,6 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Post } from '../entities/post.entity';
+import { PostAudioResponseDto } from './post-audio-response.dto';
 
 export class PostResponseDto {
   @ApiProperty({ example: 1, description: '게시글 ID' })
@@ -53,8 +54,18 @@ export class PostResponseDto {
   })
   updatedAt!: Date;
 
-  static fromEntity(post: Post): PostResponseDto {
-    return {
+  @ApiPropertyOptional({
+    type: () => PostAudioResponseDto,
+    nullable: true,
+    description: '음성 정보. 조회했지만 첨부가 없으면 null',
+  })
+  audio?: PostAudioResponseDto | null;
+
+  static fromEntity(
+    post: Post,
+    audio?: PostAudioResponseDto | null,
+  ): PostResponseDto {
+    const response: PostResponseDto = {
       id: post.id,
       title: post.title,
       content: post.content,
@@ -66,5 +77,12 @@ export class PostResponseDto {
       createdAt: post.createdAt,
       updatedAt: post.updatedAt,
     };
+
+    // 음성 정보를 조회한 경우에만 응답에 포함한다.
+    if (audio !== undefined) {
+      response.audio = audio === null ? null : { durationMs: audio.durationMs };
+    }
+
+    return response;
   }
 }

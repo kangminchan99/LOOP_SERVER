@@ -37,7 +37,7 @@ AWS 배포, 백업 정책, DB 마이그레이션, Redis 교체, S3 삭제·Lifec
 | [테스트 DataSource](../src/database/data-source.ts)                                                          | `NODE_ENV=test`, 로컬 테스트 DB 전용. 운영 복원용으로 재사용하지 않는다.                                                                                                                |
 | [개발 DataSource](../src/database/data-source.development.ts)                                                | 개발 전용이며 `.env.development`를 읽는다. SQL 적용 이력 테이블은 `coupon_migrations`다. 운영용으로 환경변수만 바꿔 실행하지 않는다.                                                    |
 | [실행 스크립트](../package.json)                                                                             | 운영·복원 전용 마이그레이션 명령은 아직 없다. 테스트용 users/posts 생성 마이그레이션은 운영에 실행하면 안 된다. 기존 마이그레이션만으로 모든 기존 테이블의 신규 구축이 보장되지 않는다. |
-| [음성 정리 큐 모듈](../src/queues/post-audio-cleanup-queue/post-audio-cleanup-queue.module.ts)               | Processor는 있지만 AppModule에 연결되지 않았다. 등록 서비스의 시작 시 호출도 아직 연결되지 않았다. 현재 자동 실행된다고 가정하지 않는다.                                                |
+| [음성 정리 큐 모듈](../src/queues/post-audio-cleanup-queue/post-audio-cleanup-queue.module.ts)               | AppModule에 연결되어 있다. 일반 모드에서 Worker와 외부 작업을 허용하면 1분 주기 스케줄 등록 후 Worker를 시작한다. 테스트 Redis에서 첫 작업 처리·다음 지연 작업 예약·모드별 차단을 검증했다. 실제 AWS 파일 삭제·운영 재개 검증은 별도다. |
 | [음성 정리 서비스](../src/upload/services/post-audio-cleanup.service.ts)                                     | 호출되면 S3 파일을 삭제하고 DB 원장을 정리한다. 복원 대사가 끝나기 전에 호출하면 안 된다.                                                                                               |
 | [S3 업로드 서비스](../src/upload/services/upload/upload.service.ts)                                          | 환경변수의 버킷·접근 키를 사용한다. EC2 역할/시크릿 저장소로의 전환은 별도 구현 과제다.                                                                                                 |
 
@@ -144,9 +144,18 @@ public 외의 앱 스키마도 필요한 범위에서 SELECT만 부여한다. �
 
 - 단위·정적 배선 테스트는 외부 SDK를 모킹하고 일반 모드 회귀·503 차단·초기화 순서를 검증한다.
 - [읽기 전용 PostgreSQL 통합 테스트](../test/integration/restore-read-only.integration-spec.ts)는 고정된 로컬 테스트 DB에 실행별 스키마와 임시 계정을 만들어 SELECT·실제 변경 거절·계정 권한 방어를 확인하고 자체 리소스만 정리한다. `.env`·AppModule·운영 DB를 읽지 않는다.
+- [음성 정리 큐 통합 테스트](../test/integration/post-audio-queue.integration-spec.ts)는 `127.0.0.1:56379`의 테스트 Redis에 실행별 무작위 prefix를 사용한다. 실제 큐 모듈·스케줄·Processor·배치 보호 로직을 연결하되 UploadModule의 DB·S3 의존성은 가짜로 교체한다. 첫 작업 완료와 1분 주기 다음 예약, 고정 ID 재등록, 모드별 차단을 확인한다. 두 번째 주기의 실제 실행을 기다리는 장시간 검증은 아니며, 종료 시 Worker를 닫은 뒤 자기 큐만 제거한다. 공유 Redis의 FLUSHDB/FLUSHALL은 실행하지 않는다.
 - 테스트 통과는 AWS 스냅샷 복원·운영 계정 권한·전체 서비스의 재개 검증을 대신하지 않는다. AWS 복원 시 아래 RDS·S3 대사와 승인 단계를 별도로 수행한다.
 
 2026-11-26 로컬 검증 기록: 단위·모의 HTTP 테스트 569개 통과, 선택 실행인 실제 미디어 검사 3개 제외. 격리 PostgreSQL·Redis 통합 테스트 223개 통과(복원 전용 6개 포함). 전체 TypeScript·ESLint·diff 검사 통과. AWS 연결·실제 푸시·AI 호출·S3 업로드/삭제는 실행하지 않았다. 복원 테스트는 직접 만든 스키마·임시 계정만 정리하며 원본 운영 데이터를 대상으로 하지 않는다.
+
+2026-11-27 음성 정리 큐 연결 단위·모의 검증: 테스트 596개 통과, 선택형 실제 미디어 검사 3개 제외. 스케줄 등록 완료 전 Worker 시작 금지, 등록 실패 전파, 복원·Worker·외부 작업 설정별 분기, 외부 작업 비활성화 시 배치의 DB·S3 무작업, 모듈 배선을 확인했다. 이 단위·모의 검증에서는 실제 Redis 스케줄·개발 서버·AWS를 실행하지 않았다.
+
+2026-11-27 후속 Redis 통합 검증: 음성 큐 테스트 5개와 기존 통합 테스트 전체 228개(6개 suite) 통과. TypeScript·새 테스트 ESLint·diff 검사 통과. 테스트 PostgreSQL·Redis 컨테이너만 실행했으며, 새 큐 테스트의 DB·S3 의존성은 가짜다. 개발 서버·실제 AWS·FCM·AI 호출은 실행하지 않았다. 컨테이너는 다른 실습에서 사용할 수 있어 자동 종료하지 않았다. 위 223개는 2026-11-26 실행 기록이다.
+
+2026-11-27 게시글 첨부 연결 후속 검증: 단위·모의 HTTP 테스트 606개 통과(선택형 실제 미디어 검사 3개 제외), 통합 테스트 전체 245개 통과(첨부 연결 17개 포함). 요청 DTO, 소유권·만료·메타데이터 조건, 실제 트랜잭션 롤백, 동일 첨부 동시 요청의 단일 생성, 커밋 후 AI 호출을 확인했다. 개발·운영 DB와 실제 AWS는 사용하지 않았다. 테스트 통과가 AWS 백업·복원·실제 파일 재생이나 외부 작업 전달 보장을 뜻하지는 않는다.
+
+2026-11-27 상세 음성 메타데이터 후속 검증: 단위·모의 HTTP 테스트 613개 통과(선택형 미디어 3개 제외), 통합 테스트 전체 255개 통과. 조회 권한·차단 검사를 통과한 뒤에만 ATTACHED 음성을 조회하고 길이만 반환하며, 내부 S3 경로와 URL은 응답·공용 캐시에 노출하지 않는 것을 확인했다. TypeScript·관련 코드 ESLint·diff 검사 통과. 재생 URL 발급·AWS 파일 전송·실제 복원 검증은 별도다.
 
 ## 5. RDS PostgreSQL 복원
 

@@ -214,4 +214,60 @@ export class PostAudioAttachmentsRepository {
 
     return result.affected === 1;
   }
+
+  // 반드시 Service의 트랜잭션 안에서 전달받은 manager를 사용한다.
+  findOwnedByIdForUpdate(
+    manager: EntityManager,
+    attachmentId: string,
+    ownerId: number,
+  ): Promise<PostAudioAttachment | null> {
+    return manager.findOne(PostAudioAttachment, {
+      where: {
+        id: attachmentId,
+        ownerId,
+      },
+      lock: {
+        mode: 'pessimistic_write',
+      },
+    });
+  }
+
+  // 게시글 저장과 동일한 트랜잭션 안에서 호출한다.
+  async markAttached(
+    manager: EntityManager,
+    attachmentId: string,
+    ownerId: number,
+    postId: number,
+  ): Promise<boolean> {
+    const result = await manager
+      .createQueryBuilder()
+      .update(PostAudioAttachment)
+      .set({
+        status: PostAudioAttachmentStatus.ATTACHED,
+        postId,
+      })
+      .where('id = :attachmentId', { attachmentId })
+      .andWhere('"ownerId" = :ownerId', { ownerId })
+      .andWhere('status = :status', {
+        status: PostAudioAttachmentStatus.READY,
+      })
+      .andWhere('"postId" IS NULL')
+      .andWhere('"expiresAt" > clock_timestamp()')
+      .andWhere('"durationMs" IS NOT NULL')
+      .andWhere('"sizeBytes" IS NOT NULL')
+      .execute();
+
+    return result.affected === 1;
+  }
+
+  // 게시글에 연결이 완료된 음성만 조회한다.
+  findAttachedByPostId(
+    manager: EntityManager,
+    postId: number,
+  ): Promise<PostAudioAttachment | null> {
+    return manager.findOneBy(PostAudioAttachment, {
+      postId,
+      status: PostAudioAttachmentStatus.ATTACHED,
+    });
+  }
 }
