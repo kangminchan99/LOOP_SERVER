@@ -5,6 +5,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import type { EntityManager } from 'typeorm';
 import { PostAudioAttachmentsRepository } from '../../../upload/repositories/post-audio-attachments.repository';
+import { UploadService } from '../../../upload/services/upload/upload.service';
 import { OpenAiService } from '../../../ai/services/open-ai/open-ai.service';
 import { CacheService } from '../../../cache/cache.service';
 import { NotificationQueueService } from '../../../queues/notification-queue/services/notification-queue/notification-queue.service';
@@ -30,6 +31,7 @@ describe('PostsService', () => {
   const ai = { summarizePost: jest.fn() };
   const config = { get: jest.fn<unknown, [string]>() };
   const audioRepository = { findAttachedByPostId: jest.fn() };
+  const storage = { createPostAudioPlaybackUrl: jest.fn() };
   const manager = { getRepository: () => posts };
   const transaction = jest.fn<
     Promise<unknown>,
@@ -92,6 +94,7 @@ describe('PostsService', () => {
         { provide: ConfigService, useValue: config },
         { provide: DataSource, useValue: { transaction, manager } },
         { provide: PostAudioAttachmentsRepository, useValue: audioRepository },
+        { provide: UploadService, useValue: storage },
       ],
     }).compile();
     service = module.get(PostsService);
@@ -163,6 +166,75 @@ describe('PostsService', () => {
     await expect(service.findDetail(10)).rejects.toThrow(
       '음성 첨부 정보를 확인할 수 없습니다.',
     );
+  });
+
+  it('재생 URL은 게시글 권한 → 첨부 조회 → DB 객체 키 서명 순서로 생성한다', async () => {
+    qb.getOne.mockResolvedValue(Object.assign(new Post(), { id: 10 }));
+    audioRepository.findAttachedByPostId.mockResolvedValue({
+      durationMs: 5000,
+      objectKey: 'post-audio/from-database.m4a',
+    });
+    const result = {
+      url: 'https://example.invalid/signed',
+      expiresAt: '2026-11-29T03:01:00.000Z',
+    };
+    storage.createPostAudioPlaybackUrl.mockResolvedValue(result);
+    await expect(service.findAudioPlayback(10, 42)).resolves.toBe(result);
+    expect(storage.createPostAudioPlaybackUrl).toHaveBeenCalledWith(
+      'post-audio/from-database.m4a',
+    );
+    expect(qb.getOne.mock.invocationCallOrder[0]).toBeLessThan(
+      audioRepository.findAttachedByPostId.mock.invocationCallOrder[0],
+    );
+    expect(
+      audioRepository.findAttachedByPostId.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      storage.createPostAudioPlaybackUrl.mock.invocationCallOrder[0],
+    );
+    expect(cache.getJson).not.toHaveBeenCalled();
+    expect(cache.setJson).not.toHaveBeenCalled();
+  });
+
+  it('조회 불가능한 게시글은 첨부 조회와 서명을 시작하지 않는다', async () => {
+    qb.getOne.mockResolvedValue(null);
+    await expect(service.findAudioPlayback(10, 42)).rejects.toThrow(
+      '게시글을 찾을 수 없습니다.',
+    );
+    expect(audioRepository.findAttachedByPostId).not.toHaveBeenCalled();
+    expect(storage.createPostAudioPlaybackUrl).not.toHaveBeenCalled();
+  });
+
+  it('재생할 첨부가 없으면 서명 없이 404다', async () => {
+    qb.getOne.mockResolvedValue(Object.assign(new Post(), { id: 10 }));
+    audioRepository.findAttachedByPostId.mockResolvedValue(null);
+    await expect(service.findAudioPlayback(10)).rejects.toThrow(
+      '재생할 음성을 찾을 수 없습니다.',
+    );
+    expect(storage.createPostAudioPlaybackUrl).not.toHaveBeenCalled();
+  });
+
+  it('연결 첨부의 검증 정보가 누락되면 서명하지 않는다', async () => {
+    qb.getOne.mockResolvedValue(Object.assign(new Post(), { id: 10 }));
+    audioRepository.findAttachedByPostId.mockResolvedValue({
+      durationMs: null,
+    });
+    await expect(service.findAudioPlayback(10)).rejects.toThrow(
+      '음성 첨부 정보를 확인할 수 없습니다.',
+    );
+    expect(storage.createPostAudioPlaybackUrl).not.toHaveBeenCalled();
+  });
+
+  it('서명 실패는 빈 성공 응답으로 바꾸지 않는다', async () => {
+    qb.getOne.mockResolvedValue(Object.assign(new Post(), { id: 10 }));
+    audioRepository.findAttachedByPostId.mockResolvedValue({
+      durationMs: 5000,
+      objectKey: 'post-audio/from-db.m4a',
+    });
+    const failure = new ServiceUnavailableException(
+      '음성 재생 주소를 생성하지 못했습니다.',
+    );
+    storage.createPostAudioPlaybackUrl.mockRejectedValue(failure);
+    await expect(service.findAudioPlayback(10)).rejects.toBe(failure);
   });
 
   it('로그인 목록은 공용 캐시를 읽거나 개인 조회 결과로 덮어쓰지 않는다', async () => {

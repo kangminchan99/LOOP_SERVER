@@ -20,6 +20,7 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -31,6 +32,7 @@ import { OptionalCurrentUser } from '../../../common/decorators/optional-current
 import { CreatePostDto } from '../../dto/create-dto';
 import { GetPostsQueryDto } from '../../dto/get-posts-query.dto';
 import { GetPostsSearchQueryDto } from '../../dto/get-posts-search-query.dto';
+import { PostAudioPlaybackResponseDto } from '../../dto/post-audio-playback-response.dto';
 import { PostListPageDto } from '../../dto/post-list-page.dto';
 import { PostResponseDto } from '../../dto/post-response.dto';
 import { UpdatePostDto } from '../../dto/update-dto';
@@ -98,6 +100,31 @@ export class PostsController {
     @OptionalCurrentUser() viewerId: number | undefined,
   ): Promise<PostListPageDto> {
     return this.postsService.searchListItems(query, viewerId);
+  }
+
+  @ApiOperation({ summary: '게시글 음성 재생 URL 발급' })
+  @ApiBearerAuth()
+  @ApiOkResponse({ type: PostAudioPlaybackResponseDto })
+  @ApiBadRequestResponse({
+    description: '게시글 ID 형식이 올바르지 않습니다.',
+  })
+  @ApiUnauthorizedResponse({
+    description: '전달한 인증 토큰이 유효하지 않습니다.',
+  })
+  @ApiNotFoundResponse({
+    description: '게시글을 조회할 수 없거나 재생할 음성이 없습니다.',
+  })
+  @ApiServiceUnavailableResponse({
+    description: '재생 URL을 생성하지 못했습니다.',
+  })
+  @UseGuards(OptionalJwtAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  @Get(':id/audio/playback')
+  async findAudioPlayback(
+    @Param('id', ParseIntPipe) id: number,
+    @OptionalCurrentUser() viewerId: number | undefined,
+  ): Promise<PostAudioPlaybackResponseDto> {
+    return this.postsService.findAudioPlayback(id, viewerId);
   }
 
   // 게시글 상세 조회 GET /posts/:id

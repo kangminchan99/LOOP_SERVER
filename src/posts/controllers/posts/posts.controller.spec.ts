@@ -13,6 +13,7 @@ describe('PostsController', () => {
     searchListItems: jest.fn(),
     findOne: jest.fn(),
     findDetail: jest.fn(),
+    findAudioPlayback: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -76,6 +77,27 @@ describe('PostsController', () => {
       expect(service.findOne).not.toHaveBeenCalled();
     },
   );
+
+  it.each([undefined, 42])(
+    '재생 조회자 %s와 게시글 ID를 서비스에 전달한다',
+    async (viewerId) => {
+      const result = {
+        url: 'https://example.invalid/signed',
+        expiresAt: '2026-11-29T03:01:00.000Z',
+      };
+      service.findAudioPlayback.mockResolvedValue(result);
+      await expect(controller.findAudioPlayback(10, viewerId)).resolves.toBe(
+        result,
+      );
+      expect(service.findAudioPlayback).toHaveBeenCalledWith(10, viewerId);
+    },
+  );
+
+  it('재생 조회 실패를 빈 URL로 바꾸지 않는다', async () => {
+    const error = new NotFoundException('재생할 음성을 찾을 수 없습니다.');
+    service.findAudioPlayback.mockRejectedValue(error);
+    await expect(controller.findAudioPlayback(10, 42)).rejects.toBe(error);
+  });
 
   it('목록 조회 실패를 성공 응답으로 바꾸지 않는다', async () => {
     service.findListItems.mockRejectedValue(new Error('service unavailable'));

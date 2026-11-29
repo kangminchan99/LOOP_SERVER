@@ -28,4 +28,7 @@ export const POST_AUDIO_LIMITS = {
 
   // 재시도 간격 상한: 1시간
   cleanupRetryMaxMs: 60 * 60 * 1000,
+
+  // 음성 재생 URL 유효기간: 60초. AWS 서명에는 초 단위를 사용한다.
+  playbackUrlTtlSeconds: 60,
 } as const;

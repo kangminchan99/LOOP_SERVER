@@ -14,6 +14,7 @@ import { CacheService } from '../../../cache/cache.service';
 import { getExternalEffectsEnabled } from '../../../config/external-effects.config';
 import { NotificationQueueService } from '../../../queues/notification-queue/services/notification-queue/notification-queue.service';
 import { PostAudioAttachmentsRepository } from '../../../upload/repositories/post-audio-attachments.repository';
+import { UploadService } from '../../../upload/services/upload/upload.service';
 import { PostAudioAttachmentStatus } from '../../../upload/types/post-audio-attachment-status';
 import { UserBlock } from '../../../user-blocks/entities/user-block.entity';
 import { User } from '../../../users/entities/user.entity';
@@ -24,6 +25,7 @@ import type { PostAudioResponseDto } from '../../dto/post-audio-response.dto';
 import { PostListItemDto } from '../../dto/post-list-item-dto';
 import { PostListPageDto } from '../../dto/post-list-page.dto';
 import { Post } from '../../entities/post.entity';
+import { PostAudioPlaybackResponseDto } from '../../dto/post-audio-playback-response.dto';
 
 @Injectable()
 export class PostsService {
@@ -40,6 +42,8 @@ export class PostsService {
 
     // 첨부 소유권 조회·잠금과 연결 상태 변경에 사용한다.
     private readonly audioAttachmentsRepository: PostAudioAttachmentsRepository,
+
+    private readonly uploadService: UploadService,
   ) {}
 
   private async invalidatePostListCache(): Promise<void> {
@@ -164,6 +168,34 @@ export class PostsService {
         durationMs: attachment.durationMs,
       },
     };
+  }
+
+  async findAudioPlayback(
+    id: number,
+    viewerId?: number,
+  ): Promise<PostAudioPlaybackResponseDto> {
+    // 1. 게시글 존재 여부와 차단 관계를 먼저 확인한다.
+    const post = await this.findOne(id, viewerId);
+
+    // 2. 해당 게시글에 연결된 음성만 조회한다.
+    const attachment =
+      await this.audioAttachmentsRepository.findAttachedByPostId(
+        this.dataSource.manager,
+        post.id,
+      );
+
+    if (!attachment) {
+      throw new NotFoundException('재생할 음성을 찾을 수 없습니다.');
+    }
+
+    if (attachment.durationMs === null) {
+      throw new InternalServerErrorException(
+        '음성 첨부 정보를 확인할 수 없습니다.',
+      );
+    }
+
+    // 3. 앱이 보낸 경로가 아니라 DB에 저장된 경로로 서명한다.
+    return this.uploadService.createPostAudioPlaybackUrl(attachment.objectKey);
   }
 
   // 커서 기반 게시글 목록 조회 (최신순)

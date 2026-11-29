@@ -15,6 +15,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import sharp from 'sharp';
 import { User } from '../../../users/entities/user.entity';
 import { UploadService } from './upload.service';
+import { POST_AUDIO_LIMITS } from '../../constants/post-audio.constants';
 
 jest.mock('@aws-sdk/s3-request-presigner', () => ({ getSignedUrl: jest.fn() }));
 jest.mock('sharp', () => ({ __esModule: true, default: jest.fn() }));
@@ -129,6 +130,97 @@ describe('UploadService', () => {
       expect(sign.mock.calls[0][1].input).toEqual({
         Bucket: 'test-bucket',
         Key: 'profiles/test.webp',
+      });
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('음성 재생 URL 서명', () => {
+    const key = 'post-audio/00000000-0000-4000-8000-000000000001.m4a';
+
+    it('음성 전용 60초·콘텐츠 형식·캐시 정책을 서명에 포함한다', async () => {
+      const now = jest
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.parse('2026-11-29T03:00:00.123Z'));
+      try {
+        const result = await service.createPostAudioPlaybackUrl(key);
+        expect(result).toEqual({
+          url: 'https://example.com/signed',
+          expiresAt: '2026-11-29T03:01:00.000Z',
+        });
+        expect(sign).toHaveBeenCalledWith(
+          expect.any(S3Client),
+          expect.any(GetObjectCommand),
+          {
+            expiresIn: POST_AUDIO_LIMITS.playbackUrlTtlSeconds,
+            signingDate: new Date('2026-11-29T03:00:00.000Z'),
+          },
+        );
+        expect(sign.mock.calls[0][1].input).toEqual({
+          Bucket: 'test-bucket',
+          Key: key,
+          ResponseContentType: 'audio/mp4',
+          ResponseCacheControl: 'private, no-store',
+        });
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it('실제 SDK도 AWS 전송 없이 60초짜리 URL을 생성한다', async () => {
+      const actual = jest.requireActual<
+        typeof import('@aws-sdk/s3-request-presigner')
+      >('@aws-sdk/s3-request-presigner');
+      sign.mockImplementationOnce(actual.getSignedUrl);
+      const result = await service.createPostAudioPlaybackUrl(key);
+      const url = new URL(result.url);
+      expect(url.searchParams.get('X-Amz-Expires')).toBe('60');
+      expect(url.searchParams.get('X-Amz-Date')).toMatch(/^\d{8}T\d{6}Z$/);
+      expect(url.searchParams.get('response-content-type')).toBe('audio/mp4');
+      expect(url.searchParams.get('response-cache-control')).toBe(
+        'private, no-store',
+      );
+      expect(url.pathname).toBe('/' + key);
+      expect(url.searchParams.get('X-Amz-Signature')).toMatch(/^[0-9a-f]{64}$/);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      '',
+      'profiles/test.webp',
+      'post-audio/test.m4a',
+      '../post-audio/test.m4a',
+      key + '?extra=1',
+      key + '/other',
+      key.replace('4000', '1000'),
+    ])('경로 %j는 서명 전에 거절한다', async (value) => {
+      await expect(
+        service.createPostAudioPlaybackUrl(value),
+      ).rejects.toBeInstanceOf(InternalServerErrorException);
+      expect(sign).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('외부 변경 작업이 꺼져도 읽기용 서명은 유지한다', async () => {
+      config.EXTERNAL_EFFECTS_ENABLED = 'false';
+      config.RESTORE_MODE = 'true';
+      await expect(
+        service.createPostAudioPlaybackUrl(key),
+      ).resolves.toHaveProperty('url');
+      expect(sign).toHaveBeenCalledTimes(1);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('서명 실패의 내부 정보 대신 일반적인 503만 반환한다', async () => {
+      sign.mockRejectedValueOnce(
+        new Error('test-secret internal bucket details'),
+      );
+      await expect(
+        service.createPostAudioPlaybackUrl(key),
+      ).rejects.toMatchObject({
+        status: 503,
+        message: '음성 재생 주소를 생성하지 못했습니다.',
       });
       expect(send).not.toHaveBeenCalled();
     });

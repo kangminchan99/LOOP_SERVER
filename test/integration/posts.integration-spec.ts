@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, ServiceUnavailableException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import request from 'supertest';
@@ -28,6 +28,9 @@ import { PostAudioAttachmentsRepository } from '../../src/upload/repositories/po
 import { PostAudioAttachment } from '../../src/upload/entities/post-audio-attachment.entity';
 import { PostAudioAttachmentStatus } from '../../src/upload/types/post-audio-attachment-status';
 import type { PostResponseDto } from '../../src/posts/dto/post-response.dto';
+import { S3Client } from '@aws-sdk/client-s3';
+import { UploadService } from '../../src/upload/services/upload/upload.service';
+import type { PostAudioPlaybackResponseDto } from '../../src/posts/dto/post-audio-playback-response.dto';
 
 // AppModule과 .env를 읽지 않는다. 개발 DB/Redis로 연결되는 것을 방지한다.
 const schema = `integration_${randomUUID().replaceAll('-', '')}`;
@@ -43,6 +46,7 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
   let authorId: number;
   let expectedIds: number[];
   let app: INestApplication<App> | undefined;
+  let awsSend: jest.SpyInstance<Promise<unknown>, [unknown]>;
   const jwt = new JwtService({ secret: 'http-integration-only-secret' });
   const authHeader = (userId: number) =>
     `Bearer ${jwt.sign({ sub: userId, type: 'access', role: 'USER' }, { expiresIn: '5m' })}`;
@@ -100,6 +104,11 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
         CacheService,
         { provide: DataSource, useValue: source },
         { provide: getRepositoryToken(Post), useValue: posts },
+        UploadService,
+        {
+          provide: getRepositoryToken(User),
+          useValue: source.getRepository(User),
+        },
         {
           provide: ConfigService,
           useValue: new ConfigService({
@@ -108,6 +117,10 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
             REDIS_HOST: '127.0.0.1',
             REDIS_PORT: 56379,
             JWT_SECRET: 'http-integration-only-secret',
+            AWS_REGION: 'ap-northeast-2',
+            AWS_S3_BUCKET: 'audio-playback-test-only',
+            AWS_ACCESS_KEY_ID: 'test-key',
+            AWS_SECRET_ACCESS_KEY: 'test-secret',
           }),
         },
         // 이번 대상이 아닌 유료 API와 알림 큐만 mock으로 분리한다.
@@ -130,6 +143,14 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
   });
 
   beforeEach(async () => {
+    // URL 서명은 실제 SDK로 수행하되 AWS 네트워크 전송은 실패시킨다.
+    awsSend = jest.spyOn(
+      S3Client.prototype,
+      'send',
+    ) as unknown as jest.SpyInstance<Promise<unknown>, [unknown]>;
+    awsSend.mockRejectedValue(
+      new Error('통합 테스트에서 AWS 전송은 금지합니다.'),
+    );
     await cache.deleteByPattern('posts:list:*');
     await source
       .getRepository(PostAudioAttachment)
@@ -533,6 +554,178 @@ describe('게시글 조회 + PostgreSQL + Redis 통합', () => {
       await attach(PostAudioAttachmentStatus.ATTACHED, null);
       const response = await http().get(`/posts/${expectedIds[0]}`).expect(500);
       expect(JSON.stringify(response.body)).not.toContain(objectKey);
+    });
+  });
+
+  describe('음성 재생 URL HTTP API (SDK 로컬 서명)', () => {
+    const http = () => request(app!.getHttpServer());
+    const key = `post-audio/${randomUUID()}.m4a`;
+    const playback = () => `/posts/${expectedIds[0]}/audio/playback`;
+    async function attach(
+      status = PostAudioAttachmentStatus.ATTACHED,
+      durationMs: number | null = 5000,
+    ) {
+      return source.getRepository(PostAudioAttachment).save({
+        ownerId: authorId,
+        postId: expectedIds[0],
+        status,
+        objectKey: key,
+        durationMs,
+        sizeBytes: 100,
+        expiresAt: new Date('2020-01-01T00:00:00Z'),
+      });
+    }
+
+    it.each([false, true])(
+      '익명/인증(%s) 조회는 DB 키로 서명한 60초 GET URL만 반환한다',
+      async (authenticated) => {
+        await attach();
+        const get = http().get(playback());
+        if (authenticated) get.set('Authorization', authHeader(authorId));
+        const response = await get.expect(200);
+        const result = response.body as PostAudioPlaybackResponseDto;
+        expect(Object.keys(result).sort()).toEqual(['expiresAt', 'url']);
+        const url = new URL(result.url);
+        expect(url.pathname).toBe('/' + key);
+        expect(url.searchParams.get('X-Amz-Expires')).toBe('60');
+        expect(url.searchParams.get('response-content-type')).toBe('audio/mp4');
+        expect(url.searchParams.get('response-cache-control')).toBe(
+          'private, no-store',
+        );
+        const date = url.searchParams.get('X-Amz-Date')!;
+        const issuedAt = Date.parse(
+          `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T${date.slice(9, 11)}:${date.slice(11, 13)}:${date.slice(13, 15)}Z`,
+        );
+        expect(Date.parse(result.expiresAt) - issuedAt).toBe(60000);
+        expect(response.headers['cache-control']).toBe('private, no-store');
+        expect(awsSend).not.toHaveBeenCalled();
+      },
+    );
+
+    it('이전 URL 만료 시각 이후 재요청도 새 URL을 발급하며 공용 캐시를 쓰지 않는다', async () => {
+      await attach();
+      const read = jest.spyOn(cache, 'getJson');
+      const write = jest.spyOn(cache, 'setJson');
+      const initialTime = Date.now();
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(initialTime);
+      const first = (await http().get(playback()).expect(200))
+        .body as PostAudioPlaybackResponseDto;
+      clock.mockReturnValue(initialTime + 61000);
+      expect(Date.parse(first.expiresAt)).toBeLessThan(Date.now());
+      const second = (await http().get(playback()).expect(200))
+        .body as PostAudioPlaybackResponseDto;
+      expect(Date.parse(second.expiresAt) - Date.parse(first.expiresAt)).toBe(
+        61000,
+      );
+      expect(second.url).not.toBe(first.url);
+      expect(read).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    it('게시글에 연결된 음성이 없으면 404이며 서명하지 않는다', async () => {
+      const sign = jest.spyOn(
+        module!.get(UploadService),
+        'createPostAudioPlaybackUrl',
+      );
+      await http().get(playback()).expect(404);
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      PostAudioAttachmentStatus.UPLOADING,
+      PostAudioAttachmentStatus.READY,
+      PostAudioAttachmentStatus.DELETING,
+    ])('%s 상태는 URL을 발급하지 않는다', async (status) => {
+      await attach(status);
+      const sign = jest.spyOn(
+        module!.get(UploadService),
+        'createPostAudioPlaybackUrl',
+      );
+      await http().get(playback()).expect(404);
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it('차단·삭제된 글은 첨부 조회와 서명 전에 거절한다', async () => {
+      await attach();
+      const viewer = await source
+        .getRepository(User)
+        .save({ nickname: '재생 차단 조회자' });
+      await source
+        .getRepository(UserBlock)
+        .save({ blockerId: viewer.id, blockedUserId: authorId });
+      const lookup = jest.spyOn(
+        module!.get(PostAudioAttachmentsRepository),
+        'findAttachedByPostId',
+      );
+      const sign = jest.spyOn(
+        module!.get(UploadService),
+        'createPostAudioPlaybackUrl',
+      );
+      const hidden = await http()
+        .get(playback())
+        .set('Authorization', authHeader(viewer.id))
+        .expect(404);
+      const missing = await http()
+        .get('/posts/2147483647/audio/playback')
+        .set('Authorization', authHeader(viewer.id))
+        .expect(404);
+      expect(hidden.body).toEqual(missing.body);
+      await posts.delete(expectedIds[0]);
+      await http().get(playback()).expect(404);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it('음성 메타데이터가 손상된 경우에는 서명하지 않는다', async () => {
+      await attach(PostAudioAttachmentStatus.ATTACHED, null);
+      const sign = jest.spyOn(
+        module!.get(UploadService),
+        'createPostAudioPlaybackUrl',
+      );
+      await http().get(playback()).expect(500);
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it('잘못된 서명·만료·refresh·잘못된 인증 헤더는 401이며 서명하지 않는다', async () => {
+      await attach();
+      const sign = jest.spyOn(
+        module!.get(UploadService),
+        'createPostAudioPlaybackUrl',
+      );
+      const headers = [
+        'Bearer ' +
+          jwt.sign({ sub: authorId, type: 'access' }, { secret: 'wrong' }),
+        'Bearer ' +
+          jwt.sign({ sub: authorId, type: 'access' }, { expiresIn: -1 }),
+        'Bearer ' + jwt.sign({ sub: authorId, type: 'refresh' }),
+        'Basic invalid',
+      ];
+      for (const header of headers)
+        await http().get(playback()).set('Authorization', header).expect(401);
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it('숫자가 아닌 게시글 경로는 400이다', async () => {
+      const sign = jest.spyOn(
+        module!.get(UploadService),
+        'createPostAudioPlaybackUrl',
+      );
+      await http().get('/posts/not-a-number/audio/playback').expect(400);
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it('서명 실패 시 503을 전달하고 URL이나 내부 경로를 노출하지 않는다', async () => {
+      await attach();
+      const storage = module!.get(UploadService);
+      const sign = jest.spyOn(storage, 'createPostAudioPlaybackUrl');
+      sign.mockRejectedValueOnce(
+        new ServiceUnavailableException(
+          '음성 재생 주소를 생성하지 못했습니다.',
+        ),
+      );
+      const response = await http().get(playback()).expect(503);
+      expect(response.body).not.toHaveProperty('url');
+      expect(JSON.stringify(response.body)).not.toContain(key);
     });
   });
 

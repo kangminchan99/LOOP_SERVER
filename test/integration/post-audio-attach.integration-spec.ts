@@ -18,6 +18,7 @@ import { PostAudioAttachment } from '../../src/upload/entities/post-audio-attach
 import { PostAudioAttachmentsRepository } from '../../src/upload/repositories/post-audio-attachments.repository';
 import { PostAudioAttachmentStatus as Status } from '../../src/upload/types/post-audio-attachment-status';
 import { User } from '../../src/users/entities/user.entity';
+import { UploadService } from '../../src/upload/services/upload/upload.service';
 
 // .env/AppModule 없이 테스트 DB의 실행별 스키마만 사용한다. AI·캐시·큐는 모의 구현이다.
 const schema = `audio_attach_it_${randomUUID().replaceAll('-', '')}`;
@@ -88,6 +89,7 @@ describe('게시글 음성 연결 트랜잭션 + PostgreSQL', () => {
         { provide: getRepositoryToken(Post), useValue: posts },
         { provide: DataSource, useValue: source },
         { provide: PostAudioAttachmentsRepository, useValue: repository },
+        { provide: UploadService, useValue: {} },
         {
           provide: ConfigService,
           useValue: new ConfigService({

@@ -251,4 +251,52 @@ export class UploadService {
       { expiresIn: this.signedUrlExpiresIn },
     );
   }
+
+  // 게시글 조회 권한을 확인한 서비스에서만 호출한다.
+  async createPostAudioPlaybackUrl(
+    objectKey: string,
+  ): Promise<{ url: string; expiresAt: string }> {
+    // 서버가 생성하는 음성 전용 경로만 허용한다.
+    const validKey =
+      /^post-audio\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.m4a$/i;
+
+    if (!validKey.test(objectKey)) {
+      throw new InternalServerErrorException(
+        '음성 파일 저장 경로가 올바르지 않습니다.',
+      );
+    }
+
+    const expiresIn = POST_AUDIO_LIMITS.playbackUrlTtlSeconds;
+
+    // AWS 서명의 초 단위 시각과 응답 만료 시각을 맞춘다.
+    const signingDate = new Date(Math.floor(Date.now() / 1000) * 1000);
+
+    try {
+      const url = await getSignedUrl(
+        this.s3Client,
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: objectKey,
+          ResponseContentType: 'audio/mp4',
+          ResponseCacheControl: 'private, no-store',
+        }),
+        {
+          expiresIn,
+          signingDate,
+        },
+      );
+
+      return {
+        url,
+        expiresAt: new Date(
+          signingDate.getTime() + expiresIn * 1000,
+        ).toISOString(),
+      };
+    } catch {
+      // AWS 내부 오류나 자격 증명을 외부에 노출하지 않는다.
+      throw new ServiceUnavailableException(
+        '음성 재생 주소를 생성하지 못했습니다.',
+      );
+    }
+  }
 }
