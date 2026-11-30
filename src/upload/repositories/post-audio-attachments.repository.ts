@@ -270,4 +270,32 @@ export class PostAudioAttachmentsRepository {
       status: PostAudioAttachmentStatus.ATTACHED,
     });
   }
+
+  // 반드시 게시글 삭제와 같은 트랜잭션 안에서 호출한다.
+  async detachForPostDeletion(
+    manager: EntityManager,
+    postId: number,
+  ): Promise<number> {
+    const result = await manager
+      .createQueryBuilder()
+      .update(PostAudioAttachment)
+      .set({
+        status: PostAudioAttachmentStatus.DELETING,
+        postId: null,
+
+        // 업로드 기한과 관계없이 정리 대상으로 만든다.
+        expiresAt: () => 'clock_timestamp()',
+
+        // 게시글 삭제로 시작하는 정리 시도는 초기화한다.
+        cleanupAttempts: 0,
+        cleanupNextAttemptAt: null,
+      })
+      .where('"postId" = :postId', { postId })
+      .andWhere('status = :status', {
+        status: PostAudioAttachmentStatus.ATTACHED,
+      })
+      .execute();
+
+    return result.affected ?? 0;
+  }
 }

@@ -379,18 +379,45 @@ export class PostsService {
     };
   }
 
-  // 게시글 삭제 (작성자만 가능)
   async remove(userId: number, postId: number): Promise<Post> {
-    const post = await this.postsRepository.findOneBy({ id: postId });
-    if (!post) throw new NotFoundException('게시글을 찾을 수 없습니다.');
-    if (post.authorId !== userId) {
-      throw new ForbiddenException('본인의 게시글만 삭제할 수 있습니다.');
-    }
-    await this.postsRepository.delete(postId);
+    const deletedPost = await this.dataSource.transaction(async (manager) => {
+      const posts = manager.getRepository(Post);
 
+      // 1. 게시글을 조회하고 삭제가 끝날 때까지 잠근다.
+      const post = await posts.findOne({
+        where: { id: postId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!post) {
+        throw new NotFoundException('게시글을 찾을 수 없습니다.');
+      }
+
+      // 2. 작성자 본인인지 먼저 확인한다.
+      if (post.authorId !== userId) {
+        throw new ForbiddenException('본인의 게시글만 삭제할 수 있습니다.');
+      }
+
+      // 3. 같은 manager로 음성을 분리하고 정리 대상으로 전환한다.
+      await this.audioAttachmentsRepository.detachForPostDeletion(
+        manager,
+        post.id,
+      );
+
+      // 4. 게시글도 같은 트랜잭션으로 삭제한다.
+      const result = await posts.delete(post.id);
+
+      if (result.affected !== 1) {
+        throw new NotFoundException('게시글을 찾을 수 없습니다.');
+      }
+
+      return post;
+    });
+
+    // 5. DB 커밋이 완료된 뒤 목록 캐시를 비운다.
     await this.invalidatePostListCache();
 
-    return post;
+    return deletedPost;
   }
 
   // 게시글 수정 (작성자만 가능)

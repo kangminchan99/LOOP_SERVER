@@ -16,6 +16,7 @@ import { PostsService } from './posts.service';
 describe('PostsService', () => {
   let service: PostsService;
   const posts = {
+    findOne: jest.fn(),
     findOneBy: jest.fn(),
     create: jest.fn(),
     save: jest.fn(),
@@ -30,9 +31,13 @@ describe('PostsService', () => {
   const queue = { addNewPostNotificationJob: jest.fn() };
   const ai = { summarizePost: jest.fn() };
   const config = { get: jest.fn<unknown, [string]>() };
-  const audioRepository = { findAttachedByPostId: jest.fn() };
+  const audioRepository = {
+    findAttachedByPostId: jest.fn(),
+    detachForPostDeletion: jest.fn(),
+  };
   const storage = { createPostAudioPlaybackUrl: jest.fn() };
   const manager = { getRepository: () => posts };
+  const transactionManager = { getRepository: () => posts };
   const transaction = jest.fn<
     Promise<unknown>,
     [(manager: EntityManager) => Promise<unknown>]
@@ -62,7 +67,7 @@ describe('PostsService', () => {
   beforeEach(async () => {
     jest.resetAllMocks();
     transaction.mockImplementation((work) =>
-      work({ getRepository: () => posts } as unknown as EntityManager),
+      work(transactionManager as unknown as EntityManager),
     );
     config.get.mockImplementation((key: string) => {
       if (key === 'EXTERNAL_EFFECTS_ENABLED') return 'true';
@@ -497,13 +502,74 @@ describe('PostsService', () => {
   );
 
   it('다른 작성자의 게시글은 삭제하지 않고 캐시도 유지한다', async () => {
-    posts.findOneBy.mockResolvedValue(
+    posts.findOne.mockResolvedValue(
       Object.assign(new Post(), { id: 10, authorId: 2 }),
     );
     await expect(service.remove(1, 10)).rejects.toThrow(
       '본인의 게시글만 삭제할 수 있습니다.',
     );
     expect(posts.delete).not.toHaveBeenCalled();
+    expect(audioRepository.detachForPostDeletion).not.toHaveBeenCalled();
+    expect(cache.deleteByPattern).not.toHaveBeenCalled();
+  });
+
+  it('없는 게시글 삭제는 음성이나 캐시를 변경하지 않는다', async () => {
+    posts.findOne.mockResolvedValue(null);
+    await expect(service.remove(1, 10)).rejects.toThrow(
+      '게시글을 찾을 수 없습니다.',
+    );
+    expect(audioRepository.detachForPostDeletion).not.toHaveBeenCalled();
+    expect(posts.delete).not.toHaveBeenCalled();
+    expect(cache.deleteByPattern).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1])(
+    '음성 분리 %i건이어도 내 게시글을 삭제한다',
+    async (count) => {
+      const post = Object.assign(new Post(), { id: 10, authorId: 1 });
+      posts.findOne.mockResolvedValue(post);
+      audioRepository.detachForPostDeletion.mockResolvedValue(count);
+      posts.delete.mockResolvedValue({ affected: 1 });
+
+      await expect(service.remove(1, 10)).resolves.toBe(post);
+      expect(posts.findOne).toHaveBeenCalledWith({
+        where: { id: 10 },
+        lock: { mode: 'pessimistic_write' },
+      });
+      expect(audioRepository.detachForPostDeletion).toHaveBeenCalledWith(
+        transactionManager,
+        10,
+      );
+      expect(
+        audioRepository.detachForPostDeletion.mock.invocationCallOrder[0],
+      ).toBeLessThan(posts.delete.mock.invocationCallOrder[0]);
+      expect(posts.delete.mock.invocationCallOrder[0]).toBeLessThan(
+        cache.deleteByPattern.mock.invocationCallOrder[0],
+      );
+      expect(cache.deleteByPattern).toHaveBeenCalledWith('posts:list:*');
+    },
+  );
+
+  it('음성 분리에 실패하면 게시글 삭제와 캐시 무효화를 실행하지 않는다', async () => {
+    posts.findOne.mockResolvedValue(
+      Object.assign(new Post(), { id: 10, authorId: 1 }),
+    );
+    audioRepository.detachForPostDeletion.mockRejectedValue(
+      new Error('detach failed'),
+    );
+    await expect(service.remove(1, 10)).rejects.toThrow('detach failed');
+    expect(posts.delete).not.toHaveBeenCalled();
+    expect(cache.deleteByPattern).not.toHaveBeenCalled();
+  });
+
+  it('삭제 행이 없으면 실패하고 캐시를 무효화하지 않는다', async () => {
+    posts.findOne.mockResolvedValue(
+      Object.assign(new Post(), { id: 10, authorId: 1 }),
+    );
+    posts.delete.mockResolvedValue({ affected: 0 });
+    await expect(service.remove(1, 10)).rejects.toThrow(
+      '게시글을 찾을 수 없습니다.',
+    );
     expect(cache.deleteByPattern).not.toHaveBeenCalled();
   });
 });

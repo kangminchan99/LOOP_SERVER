@@ -1,11 +1,12 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, Repository } from 'typeorm';
+import { Brackets, DataSource, Repository } from 'typeorm';
+import { CacheService } from '../../cache/cache.service';
 import { Post } from '../../posts/entities/post.entity';
+import { PostAudioAttachmentsRepository } from '../../upload/repositories/post-audio-attachments.repository';
 import { User } from '../../users/entities/user.entity';
 import { AdminPostListItemDto } from '../dto/admin-post-list-item.dto';
 import { GetAdminPostsQueryDto } from '../dto/get-admin-posts-query.dto';
-import { CacheService } from '../../cache/cache.service';
 
 @Injectable()
 export class AdminPostsService {
@@ -17,6 +18,10 @@ export class AdminPostsService {
     private readonly usersRepository: Repository<User>,
 
     private readonly cacheService: CacheService,
+
+    private readonly dataSource: DataSource,
+
+    private readonly audioAttachmentsRepository: PostAudioAttachmentsRepository,
   ) {}
 
   async findList(query: GetAdminPostsQueryDto): Promise<{
@@ -82,15 +87,34 @@ export class AdminPostsService {
   }
 
   async remove(postId: number): Promise<void> {
-    // 1. 해당 게시글 삭제
-    const result = await this.postsRepository.delete(postId);
+    await this.dataSource.transaction(async (manager) => {
+      const posts = manager.getRepository(Post);
 
-    // 2. 삭제한 행이 없으면 존재하지 않는 게시글
-    if (result.affected === 0) {
-      throw new NotFoundException('게시글을 찾을 수 없습니다.');
-    }
+      // 1. 삭제할 게시글을 조회하고 잠근다.
+      const post = await posts.findOne({
+        where: { id: postId },
+        lock: { mode: 'pessimistic_write' },
+      });
 
-    // 3. 이전 게시글 목록이 나오지 않도록 캐시 삭제
+      if (!post) {
+        throw new NotFoundException('게시글을 찾을 수 없습니다.');
+      }
+
+      // 2. 같은 트랜잭션에서 음성을 정리 대상으로 전환한다.
+      await this.audioAttachmentsRepository.detachForPostDeletion(
+        manager,
+        post.id,
+      );
+
+      // 3. 게시글을 삭제한다.
+      const result = await posts.delete(post.id);
+
+      if (result.affected !== 1) {
+        throw new NotFoundException('게시글을 찾을 수 없습니다.');
+      }
+    });
+
+    // 4. 커밋이 완료된 뒤 목록 캐시를 비운다.
     await this.cacheService.deleteByPattern('posts:list:*');
   }
 }
