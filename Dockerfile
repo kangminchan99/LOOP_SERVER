@@ -17,6 +17,9 @@ RUN npm ci --only=production
 # ─── Stage 2: Production ─────────────────────────────────────────
 FROM node:24.21.0-alpine3.24 AS production
 
+# 게시글 음성의 실제 코덱과 길이를 확인하는 ffprobe 설치
+RUN apk add --no-cache ffmpeg
+
 WORKDIR /app
 
 # 빌드 결과물과 production node_modules만 복사

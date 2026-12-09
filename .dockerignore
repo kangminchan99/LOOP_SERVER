@@ -7,6 +7,10 @@ node_modules/
 # 환경변수 (절대 이미지에 포함되면 안 됨)
 .env*
 
+# Firebase Admin 서비스 계정 키 (루트·하위 폴더 모두 제외)
+**/*service-account*.json
+**/*firebase-adminsdk*.json
+
 # 로컬 개발용 파일
 docker-compose.yml
 *.log
