@@ -29,7 +29,7 @@
 
 운영 학습은 [실서비스 운영 로드맵](docs/production-operations-roadmap.md)과 [서버 작업 문서](server.md)를 참고한다.
 
-AWS 배포·백업·복원 작업은 [백업·복원 운영 절차](docs/aws-backup-restore.md)를 먼저 확인한다. RDS·S3·EC2·Redis별 백업 정책, 격리 복원, 데이터 대사, 운영 전환·중단 기준과 복원 훈련 기록을 다룬다. 문서는 계획이며 실제 AWS 설정·복원 검증 완료를 뜻하지 않는다.
+AWS 작업 전에는 [백업·복원 운영 절차](docs/aws-backup-restore.md)를 먼저 확인한다. 배포 준비·스테이징·CI/CD·롤백은 [AWS 배포·릴리스 절차](server.md#23-aws-연동-ec2--docker)에 정리되어 있다. 운영 문서는 실제 AWS 적용·복원 검증 완료를 뜻하지 않는다.
 
 ```bash
 $ npm install

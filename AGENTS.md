@@ -2,7 +2,7 @@
 
 ## 기능별 설계 확인
 
-- AWS 배포·백업·복원·운영 마이그레이션·Redis 교체·S3 삭제 정책 작업을 시작하기 전에 [백업·복원 운영 절차](docs/aws-backup-restore.md)를 먼저 확인한다. 현재 코드와 향후 통제를 구분하고, 대상 계정·환경·승인 범위를 확인한다. 문서 작성은 인프라 적용·복원 검증 완료를 뜻하지 않는다. 원본을 보존하고 격리 복원, Worker·외부 발송·음성 정리 차단, 데이터 대사 후 전환 순서를 따른다. 실행 권한이 없거나 안전한 차단 수단이 없으면 먼저 보고하고 운영 변경을 진행하지 않는다.
+- AWS 배포·백업·복원·운영 마이그레이션·Redis 교체·S3 삭제 정책 작업을 시작하기 전에 [백업·복원 운영 절차](docs/aws-backup-restore.md)를 먼저 확인한다. 배포·릴리스 순서는 [서버 배포 절차](server.md#23-aws-연동-ec2--docker)를 따른다. 현재 코드와 향후 통제를 구분하고, 대상 계정·환경·승인 범위를 확인한다. 문서 작성은 인프라 적용·복원 검증 완료를 뜻하지 않는다. 원본을 보존하고 격리 복원, Worker·외부 발송·음성 정리 차단, 데이터 대사 후 전환 순서를 따른다. 실행 권한이 없거나 안전한 차단 수단이 없으면 먼저 보고하고 운영 변경을 진행하지 않는다.
 - 사용자 차단·해제 작업은 [설계·페이지네이션·캐시·검증 계획](docs/user-blocking.md)을 먼저 확인한다. 현재 문서 단계이며 코드 구현 완료를 뜻하지 않는다. 공개 조회의 선택적 인증, SQL 필터 후 LIMIT, 공용 캐시 분리, 채팅·알림·앱 캐시 경계를 함께 다룬다.
 - 게시글 음성 첨부 작업은 [서버 설계와 검증 순서](server.md#22-3-게시글-음성-첨부)를 먼저 확인한다. 기존 프로필 이미지 업로드를 유지하고, 첨부 소유권·게시글 조회 권한·S3 객체 정리를 별도로 검증한다.
 
@@ -42,7 +42,7 @@ AWS S3                 ← 파일 스토리지
 
 ### 사전 설치
 
-- [Node.js](https://nodejs.org) 20+
+- [`.nvmrc`에 고정된 Node.js 버전](.nvmrc) (CI·Docker 실행 이미지와 함께 검증)
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/)
 - [NestJS CLI](https://docs.nestjs.com): `npm i -g @nestjs/cli`
 
@@ -98,93 +98,9 @@ docker-compose up -d
 
 ### 4. 환경변수 (dev/prod 분리)
 
-환경별로 파일을 분리해서 관리해요:
-
-```
-loop-server/
-├── .env.development     ← 로컬 개발용 (Git에 올리지 않음)
-├── .env.production      ← 배포용     (Git에 올리지 않음)
-└── .env.example         ← 샘플 파일  (Git에 올림)
-```
-
-**`.env.development`** (로컬 Docker DB 연결)
-
-```env
-NODE_ENV=development
-
-# DB (Docker)
-DB_HOST=localhost
-DB_PORT=5432
-DB_USER=loop
-DB_PASSWORD=loop1234
-DB_NAME=loop_db
-
-# JWT
-JWT_SECRET=dev_jwt_secret_key
-JWT_EXPIRES_IN=15m
-JWT_REFRESH_SECRET=dev_refresh_secret
-JWT_REFRESH_EXPIRES_IN=7d
-
-# AWS
-AWS_REGION=ap-northeast-2
-AWS_ACCESS_KEY_ID=your_access_key
-AWS_SECRET_ACCESS_KEY=your_secret_key
-AWS_S3_BUCKET=loop-bucket-dev
-```
-
-**`.env.production`** (AWS RDS 연결)
-
-```env
-NODE_ENV=production
-
-# DB (AWS RDS)
-DB_HOST=xxxx.ap-northeast-2.rds.amazonaws.com
-DB_PORT=5432
-DB_USER=loop
-DB_PASSWORD=your_rds_password
-DB_NAME=loop_db
-
-# JWT
-JWT_SECRET=prod_jwt_secret_key_very_strong
-JWT_EXPIRES_IN=15m
-JWT_REFRESH_SECRET=prod_refresh_secret_very_strong
-JWT_REFRESH_EXPIRES_IN=7d
-
-# AWS
-AWS_REGION=ap-northeast-2
-AWS_ACCESS_KEY_ID=your_access_key
-AWS_SECRET_ACCESS_KEY=your_secret_key
-AWS_S3_BUCKET=loop-bucket-prod
-```
-
-**`.env.example`** (Git에 올리는 샘플)
-
-```env
-NODE_ENV=
-
-DB_HOST=
-DB_PORT=
-DB_USER=
-DB_PASSWORD=
-DB_NAME=
-
-JWT_SECRET=
-JWT_EXPIRES_IN=
-JWT_REFRESH_SECRET=
-JWT_REFRESH_EXPIRES_IN=
-
-AWS_REGION=
-AWS_ACCESS_KEY_ID=
-AWS_SECRET_ACCESS_KEY=
-AWS_S3_BUCKET=
-```
-
-**실행 명령어**
-
-```bash
-npm run start:dev    # .env.development 자동 로드
-npm run start:prod   # .env.production 자동 로드
-```
+- 로컬은 [`.env.example`](.env.example)의 키를 기준으로 `.env.development`를 작성하고 `npm run start:dev`로 실행한다. 운영 DB·버킷·Firebase 자격증명을 로컬에 복사하지 않는다.
+- `npm run build` 후 `npm run start:prod`는 빌드한 서버를 `NODE_ENV=production`으로 실행한다. 그 자체로 AWS에 배포하거나 DB 마이그레이션을 실행하지 않는다.
+- AWS 스테이징과 운영은 [배포 절차](server.md#23-aws-연동-ec2--docker)에 따라 런타임에 환경별 설정과 비밀 값을 주입한다. 현재 로컬 S3 설정에 쓰는 정적 키와 향후 EC2 역할 적용을 구분한다. 비밀 값이 든 환경 파일을 Git·Docker 이미지에 포함하지 않는다.
 
 ### 5. NestJS 모듈 구조 (클린 아키텍처)
 
@@ -258,44 +174,9 @@ src/
 
 ## AWS 운영 환경
 
-### RDS (PostgreSQL) 설정
+[AWS 배포·릴리스 절차](server.md#23-aws-연동-ec2--docker)를 기준으로 한다. Loop는 격리된 EC2 스테이징에서 시작하고, 한 번 빌드한 이미지를 검증·승인한 뒤 같은 digest를 운영에 배포하는 구조를 목표로 한다. 인프라와 배포 자동화는 아직 적용되지 않았다.
 
-1. AWS 콘솔 → RDS → 데이터베이스 생성
-2. 엔진: PostgreSQL 16
-3. 인스턴스: `db.t3.micro` (프리티어)
-4. VPC Security Group에서 EC2 → RDS 5432 포트 허용
-5. `.env`의 `DB_HOST`를 RDS 엔드포인트로 변경
-
-### S3 버킷 설정
-
-1. AWS 콘솔 → S3 → 버킷 생성
-2. 퍼블릭 액세스 설정 (업로드는 서버에서만, 조회는 CloudFront 또는 Presigned URL 사용)
-3. IAM 사용자 생성 → S3 권한 부여 → Access Key 발급
-
-### EC2 배포 (간단한 방법)
-
-```bash
-# 서버에서
-git clone <repo>
-cd loop-server
-npm install
-npm run build
-npm run start:prod
-```
-
-### ECS 배포 (Docker, 권장)
-
-`Dockerfile` (loop-server 루트에 생성):
-
-```dockerfile
-FROM node:20-alpine
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci --only=production
-COPY . .
-RUN npm run build
-CMD ["node", "dist/main"]
-```
+운영 데이터에 영향을 주는 작업 전에는 [백업·복원 운영 절차](docs/aws-backup-restore.md)에서 백업 상태·변경 승인·격리 검증을 확인한다. 이미지 롤백과 DB 복원은 별개다.
 
 ---
 

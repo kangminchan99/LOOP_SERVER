@@ -318,11 +318,7 @@ Flutter App → CloudFront CDN → S3
 
 3. S3 접근 정책 결정
 
-   개발 단계에서는 둘 중 하나 선택:
-   - 간단한 방식: S3 public read 유지 + CloudFront 연결
-   - 실무 권장 방식: S3 private + CloudFront OAC(Origin Access Control)로만 접근 허용
-
-   최종 목표는 S3 private + CloudFront OAC 구조.
+   공개 가능한 이미지에 CDN을 적용할 때도 S3 공개 접근은 차단한다. S3 REST origin과 CloudFront OAC(Origin Access Control)를 사용하고, 버킷 정책은 해당 배포의 필요한 이미지 경로만 허용한다. OAC는 S3 원본을 보호하는 설정이며 앱 사용자의 열람 권한을 검사하지 않는다. 권한이 필요한 음성 첨부는 공개 CDN 경로에 포함하지 않고 [음성 첨부 재생 API](#22-3-게시글-음성-첨부)의 서명 URL을 유지한다. [CloudFront OAC 공식 문서](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)
 
 4. 환경변수 추가
 
@@ -388,7 +384,7 @@ Flutter App → CloudFront CDN → S3
 [주의사항]
 
 - CloudFront는 생성 후 배포 완료까지 시간이 걸릴 수 있다.
-- S3를 private으로 바꾸기 전, CloudFront OAC 접근이 정상 동작하는지 먼저 확인한다.
+- 기존 조회 URL을 전환할 때는 스테이징에서 CloudFront 조회 성공과 S3 비서명 직접 조회 차단을 모두 확인한 뒤 운영에 적용한다.
 - 이미지 수정이 잦은 경우 같은 파일명 재사용보다 UUID 기반 새 key 저장이 안전하다.
 - CloudFront 비용이 발생할 수 있으므로 개인 실습 시 사용량을 확인한다.
 
@@ -443,427 +439,103 @@ Flutter App → CloudFront CDN → S3
 
 ## 23. AWS 연동 EC2 + Docker
 
-백업 정책·복원·운영 데이터 변경은 [AWS 백업·복원 운영 절차](docs/aws-backup-restore.md)를 먼저 확인한다. 이 절의 배포 설정만으로 백업이 준비되는 것은 아니다. 격리 복원과 Worker·외부 발송·음성 정리 차단 수단을 검증하기 전에는 복원 DB에 일반 서버를 바로 연결하지 않는다.
+**상태: 배포 준비 및 운영 절차.** 현재 저장소에는 멀티스테이지 [Dockerfile](Dockerfile), Node 버전 고정, [서버 CI](.github/workflows/server-ci.yml), 음성 첨부 API가 있다. AWS 배포, 운영 마이그레이션, CD, IaC, 전용 헬스 체크와 실제 AWS 음성 재생 검증은 완료되지 않았다.
 
-- 1. Dockerfile 작성 (로컬)
-     node_modules 전체를 이미지에 담지 않고 빌드 결과물(dist)만 최종 이미지에 포함시켜서 이미지 크기를 크게 줄인다. + .dockerignore생성하여 불필요 파일 제거
+- 배포·운영 데이터 변경 전에 [AWS 백업·복원 운영 절차](docs/aws-backup-restore.md)를 먼저 확인한다.
+- 대상 AWS 계정·리전·환경, 변경 범위, 비용 한도, 승인자, 중단·복구 기준을 먼저 기록한다. 실습용 버킷이나 DB라고 가정하고 작업하지 않는다.
+- **Loop의 시작 구성:** 스테이징부터 EC2 + Docker Compose + Nginx HTTPS, 비공개 RDS PostgreSQL·S3·Redis/Valkey. 단일 EC2는 비용을 줄인 시작점이며 고가용성 또는 무중단을 보장하지 않는다.
+- **같게 유지할 것:** 스테이징에서 검증한 애플리케이션 이미지 digest, CPU 아키텍처, 실행 모드, 호환되는 DB·큐 버전 및 배포 계약. **분리할 것:** 계정 또는 환경별 리소스·시크릿·데이터·도메인·Firebase 프로젝트. 운영 DB와 FCM 토큰을 스테이징에 복사하지 않는다.
 
-- 2. .env.production 작성
-     JWT 랜덤 시크릿 생성 방법 (터미널에서): node -e "console.log(require('crypto').randomBytes(32).toString('hex'))" 이 명령어를 두 번 실행해서 JWT_SECRET과 JWT_REFRESH_SECRET에 각각 사용
+```text
+배포: GitHub Actions → ECR(이미지 digest) → 스테이징 검증 → 운영 승인 → 같은 이미지 배포
+API:  Flutter → HTTPS(Nginx) → NestJS → 비공개 RDS / Redis·BullMQ / S3
+재생: Flutter → NestJS(짧은 서명 URL 발급) → Flutter가 S3로 직접 GET
+```
 
-- 3. AWS RDS 생성 (Database)
-     AWS 콘솔 → RDS → 데이터베이스 생성 클릭 후 아래대로 설정
+### 1단계. 배포용 이미지와 코드 준비
 
-     생성 방식 - 전체 구성
+아래 항목은 **운영 연결 전 통과 조건**이며, 문서 예제를 복사한다고 적용되지 않는다.
 
-     엔진 - PostgreSQL 버전: PostgreSQL 18.x (최신 18 선택)
+| 확인 항목 | 현재 코드와 해야 할 일 | 통과 기준 |
+| --- | --- | --- |
+| 실행 이미지 | [.nvmrc](.nvmrc)와 [Dockerfile](Dockerfile)의 검증된 Node LTS를 맞춘다. 최신 메이저를 무조건 채택하지 않는다. 최종 실행 이미지에 `ffprobe`를 설치하고, 비루트 사용자로 음성 검사에 필요한 임시 디렉터리에만 쓰게 한다. | 대상 아키텍처의 최종 이미지에서 `ffprobe -version`이 성공하고, 정상 AAC-LC 파일과 손상·초과 파일을 올바르게 처리한다. |
+| 빌드 비밀정보 | [.dockerignore](.dockerignore)의 `.env*` 제외에 더해 Firebase 서비스 계정 JSON·개인 키·로컬 자격증명 경로를 제외한다. `.gitignore`와 Docker 제외 규칙은 다르다. 현재 Git에서 `.env.staging`·루트 `.env`가 자동 제외되지 않으므로 실비밀을 만들거나 커밋하기 전에 규칙을 점검한다. | 깨끗한 CI 체크아웃에서 빌드하고, 빌드 컨텍스트·이미지·로그에 비밀 값이 없다. 작업 폴더 전체를 EC2에 복사하지 않는다. |
+| DB 스키마와 계정 | [현재 DB 설정](src/config/database.config.ts)은 일반 운영에서 인증서 검증을 끄며 자동 마이그레이션도 하지 않는다. RDS CA 검증을 일반 운영에도 적용하고, **빈 DB 초기 스키마와 운영용 DataSource·마이그레이션 실행 경로**를 만든다. 확장 설치와 DDL은 별도 마이그레이션 계정에서 수행하고 앱 계정에 DDL·마스터 권한을 주지 않는다. 애플리케이션 시작 시 확장 자동 설치에 의존하지 않는다. | 빈 DB와 이전 릴리스 스키마에서 같은 운영 경로를 검증한다. `DB_SYNC=false`를 유지한다. `migration:dev:*`, `migration:test:*`, 테스트용 users/posts 마이그레이션으로 운영 DB를 만들지 않는다. |
+| S3·시크릿 | [S3 클라이언트](src/upload/services/upload/upload.service.ts)는 정적 자격증명 쌍을 직접 전달한다. 운영에서는 이를 제거해 SDK 기본 자격증명 체인과 EC2 인스턴스 역할을 사용하도록 구현한다. 권한은 대상 버킷과 필요한 경로·동작으로 제한한다. | JWT·DB·Firebase 비밀은 런타임에만 주입하고, 컨테이너 안에서 **의도한 환경 역할**로 S3 쓰기·서명·정리가 동작한다. |
+| Redis·큐 | [BullMQ](src/app.module.ts)와 [캐시](src/cache/cache.service.ts)는 현재 host/port만 설정한다. TLS·인증을 요구하는 관리형 Redis/Valkey에 연결하려면 두 클라이언트 모두 대응해야 한다. | 캐시 조회와 큐 등록·소비가 모두 정상이다. 운영 큐의 영속성·재시도·메모리 정책을 확인하며, 캐시 제거가 큐 데이터를 지우지 않게 한다. |
+| 상태 확인·종료 | 현재 `GET /`는 [Hello World](src/app.service.ts) 응답일 뿐이다. `/livez`(프로세스)와 `/readyz`(제한 시간 안에 필요한 DB·Redis 사용 가능)를 추가하고, 종료 신호 처리·신규 요청 차단·Worker 및 장기 연결 정리를 마련한다. | 의존성 장애가 준비 상태에 반영되고 종료 시 작업이 무조건 잘리지 않는다. S3 업로드·푸시·AI 호출은 헬스 체크마다 실행하지 않고 별도 스모크 테스트로 확인한다. |
 
-     템플릿 - 샌드 박스(단일 AZ DB 인스턴스) 개발/테스트이므로 비용 절감을 위해
+비밀정보 제외와 런타임 변경을 **먼저 완료한 뒤**, AWS에 연결하지 않는 이미지 점검부터 한다. 아래는 x86_64 EC2를 선택한 경우이며, arm64를 선택했다면 플랫폼도 맞춘다.
 
-     설정 - DB 인스턴스 식별자: loop-db-prod
-     마스터 사용자 이름: loop
-     마스터 암호: .env.production의 DB_PASSWORD와 동일하게
+```bash
+docker build --platform linux/amd64 -t loop-server:smoke .
+docker run --rm --network none --entrypoint ffprobe loop-server:smoke -version
+```
 
-     인스턴스 유형 - db.t4g.micro
+이 명령은 실행 파일 확인에 한정된다. 실제 미디어 검증 테스트와 스테이징 API 요청을 따로 실행한다. 현재 Docker 이미지와 AWS 리소스가 위 조건을 만족한다고 가정하지 않는다. [Node 지원 일정](https://nodejs.org/en/about/previous-releases) · [Docker 빌드 컨텍스트](https://docs.docker.com/build/concepts/context/#dockerignore-files) · [AWS SDK 자격증명](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html) · [RDS TLS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html)
 
-     스토리지 - 20 GiB (기본값 유지)
-     스토리지 자동 조정: 체크 해제 (비용 예측을 위해)
+### 2단계. AWS 스테이징 리소스 준비
 
-     연결 (중요) - 퍼블릭 액세스: 아니요 ← EC2에서만 접근, 외부 노출 차단
-     VPC: 기본 VPC
-     가용 영역: 기본값
+1. **네트워크와 접속:** 환경 전용 VPC/보안 그룹을 정한다. EC2 앞의 HTTPS 진입점만 앱에 열고, RDS·Redis는 공개하지 않는다. DB/Redis 보안 그룹의 소스는 필요한 앱/Worker 보안 그룹으로 제한한다. AWS Systems Manager(SSM)로 운영자 접속과 배포 명령을 처리할 수 있게 하고, 장기 SSH 키를 CI에 저장하거나 공개 SSH를 기본값으로 두지 않는다.
+2. **데이터 서비스:** 비공개 RDS PostgreSQL·비공개 S3·환경 전용 Redis/Valkey를 준비한다. S3 Block Public Access를 유지한다. 예산상 EC2 내부 Redis를 쓰는 실습 구성은 개발 Compose를 복제하지 않고 내부 네트워크와 별도 볼륨·큐 영속 정책을 명시한다. 이 경우 관리형 Redis의 TLS·장애조치까지 검증했다고 보지 않는다. 운영과 동일한 장애 조건이 필요하면 양쪽에 같은 유형을 사용한다.
+3. **시크릿과 역할:** 배포 역할, 앱 실행 역할, DB 마이그레이션 계정을 분리한다. AWS Secrets Manager 등에서 JWT 키·DB 비밀번호·Firebase 키를 런타임에 읽는다. 현재 FCM 코드는 `FIREBASE_SERVICE_ACCOUNT_PATH`의 파일을 읽으므로 컨테이너에서 비루트 사용자가 읽을 수 있는 전용 파일로 주입한다. 이미지·Git·로그에 넣지 않는다. Flutter는 환경별 Firebase 설정을 사용한다. API 도메인만 바꿔서는 Firebase 프로젝트가 바뀌지 않는다.
+4. **실행 모드:** 스테이징도 `NODE_ENV=production`, `DB_SYNC=false`, `LOAD_TEST_MODE=false`, `RESTORE_MODE=false`를 적용한다. `WORKERS_ENABLED`와 `EXTERNAL_EFFECTS_ENABLED`는 명시한다. 실제 음성 업로드·등록에는 외부 작업 허용이 필요하고 실제 정리 검증에는 Worker가 필요하므로 **격리된 DB·큐·버킷·Firebase를 확인한 후** 켠다. 전체 외부 작업을 끄면 현재 게시글 등록도 막힌다. 초기 음성 검증에서 AI만 제외할 때는 별도 `AI_SUMMARY_ENABLED=false`를 사용한다.
+5. **변경 재현과 비용:** 반복할 인프라는 IaC로 관리한다. Loop는 TypeScript 기반이므로 AWS CDK v2를 후보로 두고 버전을 고정한 뒤 변경 미리보기(`cdk diff`)와 승인 절차를 둔다. 아직 CDK 코드가 존재하지 않는다. 생성 전 EC2·RDS·Redis·공인 IP·스토리지·로그·데이터 전송·백업 비용을 확인하고 AWS Budgets 알림을 설정한다. 일반 예산 알림은 자동 비용 차단이 아니다.
 
-     데이터베이스 이름 (추가 구성 펼치기) - 초기 데이터베이스 이름: loop_db
-
-     생성 완료 후 엔드포인트 주소를 복사해서 .env.production의 DB_HOST에 붙여넣기
-     ex) 예시: loop-db-prod.xxxxxx.ap-northeast-2.rds.amazonaws.com
-
-- 4.  EC2 생성 (AWS 가상 서버)
-      AWS 콘솔 검색창에 EC2 검색 → 인스턴스 시작 클릭
-
-           이름 - loop-server
-
-           AMI (운영체제) - Ubuntu Server 26.04 LTS (64비트 x86)
-           [Docker, Node.js 등 설치 명령어가 인터넷에 Ubuntu 기준으로 가장 많음]
-
-           인스턴스 유형 - t3.micro
-
-           키 페어 (중요)
-           새 키 페어 생성 클릭
-           이름: loop-key
-           유형: RSA
-           형식: .pem
-           → 생성 버튼 → .pem 파일 자동 다운로드
-
-           네트워크 설정 → 보안 그룹 편집
-           규칙 1 (기본): SSH, 포트 22, 내 IP (SSH 접속)
-           규칙 2 추가: HTTP, 포트 80, 0.0.0.0/0 (Nginx HTTP)
-           규칙 3 추가: HTTPS, 포트 443, 0.0.0.0/0 (Nginx HTTPS)
-           규칙 4 선택: 사용자 지정 TCP, 포트 3000, 내 IP (초기 NestJS 직접 테스트용)
-
-           실무에서는 3000번 포트를 0.0.0.0/0으로 열지 않는다.
-           외부 요청은 80/443으로 받고, Nginx가 내부의 NestJS 3000번 포트로 전달한다.
-
-           스토리지
-           8 GiB (기본값 유지)
-
-- 5. RDS 보안 그룹에 EC2 접근 허용 (EC2 → RDS 5432 포트 통신을 허용)
-
-     EC2 보안 그룹 ID 확인
-     EC2 콘솔 → 만든 loop-server 인스턴스 클릭 → 하단 보안 탭 → 보안 그룹 클릭 → 상단에 있는 보안 그룹 ID 복사
-
-     RDS 보안 그룹에 규칙 추가
-
-     RDS 콘솔 → loop-db-prod 클릭 → 연결 & 보안 탭 → VPC 보안 그룹 클릭 → 인바운드 규칙 탭 → 인바운드 규칙 편집 클릭
-
-     규칙 추가
-     유형 - PostgreSQL
-     프로토콜 - TCP
-     포트 - 5432
-     소스 유형 - 사용자 지정
-     소스 - 위에서 복사한 EC2 보안 그룹 ID
-     설명 - EC2에서 RDS 접근
-
-- 6. EC2 SSH 접속 후 Docker 설치 (로컬이랑 EC2 환경이 완전히 동일하게 보장)
-
-     .pem 파일 권한 설정 (최초 1회)
-     chmod 400 ~/Downloads/loop-key.pem
-
-     EC2 접속
-     ssh -i ~/Downloads/loop-key.pem ubuntu@<EC2 퍼블릭 IP>
-     접속 후 Are you sure you want to continue connecting? 나오면 yes 입력
-
-     Docker 설치 (EC2 안에서 실행)
-     sudo apt update && sudo apt upgrade -y
-
-     sudo apt install -y ca-certificates curl gnupg
-
-     curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
-
-     echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-
-     sudo apt update && sudo apt install -y docker-ce docker-ce-cli containerd.io
-
-     sudo usermod -aG docker ubuntu
-
-     접속 재시작 (권한 적용)
-     exit
-
-     다시 접속: ssh -i ~/Downloads/loop-key.pem ubuntu@<EC2 퍼블릭 IP>
-
-     Docker 설치 확인: docker --version (Docker version 2x.x.x 나오면 성공이니 exit)
-
-     재접속 후 권한 확인: docker ps (permission denied 없이 빈 목록이 나오면 성공)
-
-- 7.  코드 EC2에 올리고 컨테이너 실행 [로컬 맥 터미널에서 실행 (EC2 접속 끊고 나온 상태)]
-      [실무에선 TypeORM Migration으로 테이블 변경 코드로 관리해야한다]
-
-      .env.production을 EC2로 전송
-      scp -i ~/Downloads/loop-key.pem /Volumes/T7/loop_server/.env.production ubuntu@3.39.xxx.xxx:~/.env.production
-
-      코드를 EC2로 전송
-      scp -i ~/Downloads/loop-key.pem -r /Volumes/T7/loop_server ubuntu@3.39.xxx.xxx:~/loop_server
-
-      EC2 다시 접속
-      ssh -i ~/Downloads/loop-key.pem ubuntu@3.39.xxx.xxx
-
-      .env.production을 프로젝트 폴더로 이동
-      mv ~/.env.production ~/loop_server/.env.production
-
-      프로젝트 폴더로 이동
-      cd ~/loop_server
-
-      Docker 이미지 빌드
-      docker build -t loop-server .
-
-      컨테이너 실행
-      docker run -d \
-      --name loop-server \
-      --env-file .env.production \
-      -p 3000:3000 \
-      --restart always \
-      loop-server
-
-      컨테이너 상태 확인 - docker ps
-
-      서버 로그 확인 - docker logs loop-server
-      [AWS CloudWatch 또는 Datadog / Sentry / Grafana]
-
-      RDS 테이블 확인 방법 (EC2 터미널에서 직접 접속)
-      sudo apt install -y postgresql-client
-      psql -h <RDS 엔드포인트> -U loop -d loop*db
-      \dt -- 테이블 목록 확인
-      SELECT * FROM users;
-      SELECT \_ FROM posts;
-      \q -- 종료
+[SSM Run Command](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command.html) · [RDS 보안 그룹](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.RDSSecurityGroups.html) · [S3 공개 접근 차단](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html) · [ElastiCache TLS](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/in-transit-encryption.html) · [Secrets Manager](https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html) · [CDK CLI](https://docs.aws.amazon.com/cdk/v2/guide/cli.html) · [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html)
 
 ### 23-1. 운영 API 도메인 연결: `https://api.<도메인>`
 
-Flutter 앱에서 운영 서버를 호출할 때는 EC2 IP를 직접 넣는 것보다 도메인을 사용한다.
+1. **EC2 런타임:** 지원되는 OS에 [Docker Engine·Compose 공식 설치 절차](https://docs.docker.com/engine/install/ubuntu/)를 사용한다. 앱 서버는 배포 이미지로 실행하고 EC2에서 `git pull`·`npm install`·PM2 빌드를 하지 않는다. 개발 [Compose](docker-compose.yml)는 DB·Redis·pgAdmin 포트를 공개하는 로컬 도구이므로 재사용하지 않는다. 환경별 배포 Compose 파일과 설정은 별도로 준비한다.
+2. **도메인과 프록시:** EC2가 직접 요청을 받는 구성에서는 환경별 고정 IP(Elastic IP)를 연결하고, DNS A 레코드 `staging-api.<도메인>`과 `api.<도메인>`을 각각 해당 IP로 지정한다. ACME 클라이언트 등으로 인증서를 발급·갱신하고 Nginx가 인증서로 TLS를 종료하게 한다. HTTP는 HTTPS로 리다이렉트한다. 인증서 갱신 검증과 만료 경보를 운영 항목으로 둔다. 컨테이너 포트는 호스트의 **`127.0.0.1:3000:3000`**에만 게시하고 3000 인바운드를 열지 않는다. EC2 내부에서 Nginx가 `http://127.0.0.1:3000`으로 전달한다.
+3. **요청별 프록시 설정:** `/upload/post-audio`, `/upload/profile-image`는 2 MiB 파일과 multipart 헤더를 합친 크기를 허용하도록 경로별 `client_max_body_size`를 설정한다(예: `3m`). NestJS의 2 MiB 제한은 유지한다. 기본값 `1m`를 그대로 쓰면 업로드가 먼저 `413`으로 거절될 수 있다. `/socket.io/`의 Upgrade, 관리자 SSE의 버퍼링·유휴 타임아웃을 실제 연결로 확인한다.
+4. **프록시 신뢰·공개 범위:** Express가 승인된 프록시 경로만 신뢰하도록 설정하고, 실제 사용자 IP별 스로틀링이 작동하는지 서로 다른 클라이언트에서 확인한다. 전달받은 헤더를 무조건 신뢰하지 않는다. Swagger와 운영 지표는 내부/접근 제어 뒤에서만 제공한다. 현재 [NestJS CORS](src/main.ts)는 `ADMIN_WEB_ORIGIN`만 읽는다. 브라우저에서 별도 앱 웹 도메인을 직접 호출할 때만 허용 목록을 구현하며, `APP_WEB_ORIGIN`만 추가해도 동작한다고 가정하지 않는다. 관리자 Next.js 서버가 NestJS를 직접 호출하는 요청과 브라우저 요청은 구분한다.
+5. **앱 빌드:** Flutter의 `API_URL`에는 환경별 HTTPS 주소만 넣는다. 운영 빌드는 localhost·에뮬레이터 주소·HTTP 폴백을 거절하도록 보완한다. 모바일 번들에 AWS 키·JWT 시크릿·Firebase 서비스 계정 파일을 넣지 않는다.
 
-```env
-API_URL=https://api.<내도메인>
-```
+| 앱 실행 환경 | `API_URL` 예시 |
+| --- | --- |
+| 로컬 Android 에뮬레이터 | `http://10.0.2.2:3000` |
+| AWS 스테이징 | `https://staging-api.example.com` |
+| AWS 운영 | `https://api.example.com` |
 
-예시:
+[EC2 Elastic IP](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html) · [Docker 포트 게시](https://docs.docker.com/engine/network/port-publishing/) · [Nginx 본문 크기 제한](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size) · [Express 프록시 신뢰](https://expressjs.com/en/guide/behind-proxies/)
 
-```env
-API_URL=https://api.loop-example.com
-```
+### 3단계. 변경 검증·운영 승인·동일 이미지 배포
 
-최종 구조:
+현재 워크플로는 [server-ci.yml](.github/workflows/server-ci.yml)의 **의존성 설치·lint·빌드·테스트**까지다. 다음 순서는 CD 도입 계획이며, 아직 `main`에 push하면 AWS가 바뀌는 것은 아니다.
 
-```txt
-Flutter 앱
-→ https://api.<내도메인>
-→ EC2 Nginx 443
-→ Docker NestJS 127.0.0.1:3000
-→ RDS / S3 / Redis
-```
+1. **PR → 통과한 커밋으로 이미지 1회 생성:** 기존 CI에 격리 PostgreSQL·Redis 통합 테스트, 최종 이미지의 ffprobe 검사, 마이그레이션 검증을 추가한다. 검증한 커밋을 깨끗한 빌드 컨텍스트로 ECR에 올린다. 커밋 SHA 태그를 덮어쓰지 않게 하고, 배포 대상은 태그가 아닌 `sha256:...` digest로 기록한다.
+2. **공급망 검증:** 커밋과 이미지 digest를 대조하고 이미지 취약점 스캔이 끝난 뒤 정책에 따라 차단·예외 승인한다. 기본 ECR 스캔의 OS 검사와 앱 의존성 검사 범위를 구분한다. 필요하면 SBOM(의존성 목록)과 빌드 출처 증명도 digest에 연결하고, **생성만 하지 않고 배포 전에 검증**한다. GitHub 플랜·저장소 가시성 제약을 확인한다.
+3. **배포 인증:** GitHub Actions는 AWS OIDC로 단기 자격증명을 받도록 하고, IAM 신뢰 정책에서 대상 저장소·브랜치 또는 보호된 environment와 대상 역할을 제한한다. environment 사용 시 배포 브랜치 제한도 설정한다. 앱 실행 역할은 ECR에서 이미지를 가져오고 자기가 쓸 리소스만 접근한다. EC2 배포는 승인된 SSM 문서·대상으로 제한한다.
+4. **스테이징 반영:** 운영과 같은 방식으로 스키마를 먼저 검증하고, 단일 작업에서 마이그레이션을 적용한 뒤 대상 digest의 앱을 시작한다. 앱 기동마다 DDL을 반복하지 않는다. 이전 앱과 새 스키마가 공존해야 하므로 컬럼 추가·전환·제거를 분리하고, 호환되지 않는 변경은 별도 배포 창과 복구 절차를 정한다.
+5. **운영 승인 후 같은 digest 반영:** 스테이징 스모크 결과, 이미지·스키마 식별자, 백업 상태, 롤백할 이미지, 담당자를 확인한다. GitHub Environments의 승인·배포 브랜치 제한을 지원 범위에서 사용한다. 리뷰어 기능을 쓸 수 없는 저장소는 승인 기록을 남긴 수동 배포를 유지한다. 운영 배포와 마이그레이션은 중복 실행하지 않도록 직렬화한다. 운영에서 소스를 다시 빌드하지 않는다. ECR 보존 정책은 직전 정상 이미지와 복구 훈련에 필요한 이미지가 삭제되지 않도록 정한다.
 
-#### 1. Elastic IP 연결
+[GitHub OIDC](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws) · [GitHub Environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) · [ECR 태그 불변성](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html) · [ECR 이미지 스캔](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html) · [빌드 출처 증명](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)
 
-EC2 퍼블릭 IP는 인스턴스를 중지/시작하면 바뀔 수 있으므로 운영에서는 Elastic IP를 연결한다.
+### 4단계. 배포 결과 확인과 중단 기준
 
-```txt
-AWS 콘솔
-→ EC2
-→ 탄력적 IP
-→ 탄력적 IP 주소 할당
-→ 작업
-→ 탄력적 IP 주소 연결
-→ loop-server EC2 선택
-```
+| 확인 | 통과 기준 |
+| --- | --- |
+| 인프라 | DNS·인증서·컨테이너 digest·준비 상태 확인. 퍼블릭에서 NestJS·DB·Redis 관리 포트에 직접 접속할 수 없다. |
+| 기본 API | 스테이징 전용 계정에서 로그인·토큰 갱신·텍스트 글·프로필 이미지·댓글·웹소켓·관리자 SSE를 확인한다. HTTP `GET /` 하나를 성공 기준으로 쓰지 않는다. |
+| 음성 | 새 테스트 글에서 업로드 → 첨부 ID로 글 등록 → 상세 길이 표시 → 버튼으로 재생 → 일시정지/이어듣기 → 만료된 URL로 새 요청 거절 및 새 URL 발급 → 글 삭제·Worker 정리까지 확인한다. 실제 기기에서 검증하고, 서명 URL·토큰·파일 원문을 로그에 남기지 않는다. 이미 시작한 전송까지 만료 시점에 강제 중단된다고 가정하지 않는다. |
+| 운영 관측 | 배포 전에 CloudWatch 등으로 릴리스 식별자, 5xx/429, 응답 지연, RDS 연결 수, Redis 메모리·큐 대기/실패, 음성 업로드·정리 실패를 본다. 로그 보존 기간과 경보 경로를 정하고, 필요한 경우 OpenTelemetry로 API·DB·큐의 요청 추적을 추가한다. |
 
-#### 2. DNS A 레코드 생성
-
-도메인 관리 서비스(Route 53, Cloudflare, Gabia 등)에서 API 서브도메인을 EC2 Elastic IP로 연결한다.
-
-```txt
-Type: A
-Name: api
-Value: <EC2 Elastic IP>
-TTL: Auto 또는 300
-```
-
-예시:
-
-```txt
-api.loop-example.com → 3.39.xxx.xxx
-```
-
-#### 3. EC2 보안 그룹 확인
-
-운영 API 도메인 구조에서는 외부에 80, 443만 공개한다.
-
-```txt
-22   SSH    내 IP만 허용
-80   HTTP   0.0.0.0/0
-443  HTTPS  0.0.0.0/0
-3000 NestJS 외부 공개 X
-```
-
-3000번은 Nginx가 EC2 내부에서만 접근하게 만드는 것이 안전하다.
-
-#### 4. EC2에 Nginx 설치
-
-EC2 접속 후 실행:
+준비 상태 API와 스테이징 도메인을 **구현한 뒤** 외부에서 다음과 같이 확인한다. `example.com`은 실제 스테이징 도메인으로 교체한다. TLS 검증을 건너뛰지 않으며, 이 조회만으로 기능 검증을 끝내지 않는다.
 
 ```bash
-sudo apt update
-sudo apt install nginx -y
-sudo systemctl enable nginx
-sudo systemctl start nginx
+curl --fail --silent --show-error --max-time 5 https://staging-api.example.com/readyz
 ```
 
-Nginx 역할:
-
-```txt
-https://api.<내도메인> 요청 수신
-→ http://127.0.0.1:3000 NestJS 서버로 전달
-```
-
-#### 5. NestJS Docker 컨테이너를 내부 포트로 실행
-
-Nginx를 앞에 둘 때는 3000번을 외부 전체에 열지 않고 EC2 내부에서만 접근 가능하게 실행한다.
-
-```bash
-docker stop loop-server
-docker rm loop-server
-
-docker run -d \
---name loop-server \
---env-file .env.production \
--p 127.0.0.1:3000:3000 \
---restart always \
-loop-server
-```
-
-차이:
-
-```txt
--p 3000:3000
-→ 외부에서 http://EC2_IP:3000 직접 접근 가능
-
--p 127.0.0.1:3000:3000
-→ EC2 내부에서만 3000 접근 가능
-→ 외부는 Nginx를 통해서만 접근
-```
-
-#### 6. Nginx API 프록시 설정
-
-설정 파일 생성:
-
-```bash
-sudo nano /etc/nginx/sites-available/loop-api
-```
-
-내용:
-
-```nginx
-server {
-    listen 80;
-    server_name api.<내도메인>;
-
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location /socket.io/ {
-        proxy_pass http://127.0.0.1:3000;
-
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-```
-
-설정 활성화:
-
-```bash
-sudo ln -s /etc/nginx/sites-available/loop-api /etc/nginx/sites-enabled/loop-api
-sudo nginx -t
-sudo systemctl reload nginx
-```
-
-확인:
-
-```bash
-curl http://api.<내도메인>
-```
-
-#### 7. HTTPS 인증서 적용
-
-Let's Encrypt 인증서를 사용하면 무료로 HTTPS를 적용할 수 있다.
-
-```bash
-sudo apt install certbot python3-certbot-nginx -y
-sudo certbot --nginx -d api.<내도메인>
-```
-
-성공 후 확인:
-
-```bash
-curl https://api.<내도메인>
-```
-
-인증서 자동 갱신 확인:
-
-```bash
-sudo certbot renew --dry-run
-```
-
-#### 8. NestJS CORS 운영 도메인 설정
-
-관리자 웹 또는 웹뷰가 API를 호출한다면 운영 도메인을 CORS에 추가한다.
-
-`.env.production`
-
-```env
-ADMIN_WEB_ORIGIN=https://admin.<내도메인>
-APP_WEB_ORIGIN=https://app.<내도메인>
-```
-
-앱은 네이티브 HTTP 요청이라 일반적으로 브라우저 CORS의 직접 대상은 아니지만,
-Next.js 관리자 웹이나 웹뷰/웹 환경에서는 CORS 설정이 필요하다.
-
-#### 9. Flutter 운영 API_URL 변경
-
-Flutter 앱의 운영 환경 `.env`에 API 도메인을 넣는다.
-
-```env
-API_URL=https://api.<내도메인>
-```
-
-로컬/운영 구분:
-
-```env
-# Android emulator
-API_URL=http://10.0.2.2:3000
-
-# iOS simulator
-API_URL=http://localhost:3000
-
-# production
-API_URL=https://api.<내도메인>
-```
-
-앱 요청 흐름:
-
-```txt
-DioNetwork
-→ API_URL + /auth/login
-→ https://api.<내도메인>/auth/login
-→ Nginx
-→ NestJS Docker
-```
-
-#### 10. 운영 확인 체크리스트
-
-```bash
-docker ps
-docker logs loop-server
-sudo nginx -t
-sudo systemctl status nginx
-curl https://api.<내도메인>
-curl https://api.<내도메인>/api-docs-json
-```
-
-체크 포인트:
-
-```txt
-1. DNS가 EC2 Elastic IP를 바라보는지
-2. EC2 보안 그룹에서 80/443이 열려 있는지
-3. Docker 컨테이너가 127.0.0.1:3000으로 실행 중인지
-4. Nginx가 127.0.0.1:3000으로 프록시하는지
-5. HTTPS 인증서가 정상 발급됐는지
-6. Flutter API_URL이 https://api.<내도메인>인지
-7. 로그인/토큰 재발급/이미지 업로드/웹소켓이 운영 주소에서 동작하는지
-```
+스테이징에서 실패하면 운영에 배포하지 않는다. 운영 반영 후 준비 상태·오류율·큐 적체가 합의한 기준을 넘으면 추가 배포를 멈추고 이전 정상 digest로 복귀한다. **이미지 롤백은 DB 복구와 별개다.** 이전 이미지가 현재 스키마를 사용할 수 있는지 먼저 확인하고, 새 쓰기가 발생한 DB를 다운 마이그레이션이나 스냅샷으로 자동 되돌리지 않는다.
 
 ### 23-2. 백업·복원과 운영 전환
 
-상태: 문서 정리. AWS 백업 활성화·복원 실행·운영 전환은 별도 단계다.
+RDS 자동 백업/PITR·S3 Versioning 및 별도 백업·Redis 큐 영속성·복원 훈련은 [AWS 백업·복원 운영 절차](docs/aws-backup-restore.md)를 기준으로 한다. 이미지 재배포로 해결할 장애와 데이터 복원이 필요한 장애를 구분한다. 별도 복원 대상에서 Worker·외부 발송·음성 정리를 차단하고 데이터와 파일을 대사한 뒤 승인된 순서로 재개한다. 이미 배포됐거나 백업을 실제로 검증했다고 표시하지 않는다.
 
-상세 절차와 진행표는 [백업·복원 운영 문서](docs/aws-backup-restore.md)를 기준으로 한다.
+### 확장 단계. ECS/Fargate로 넘어가는 조건
 
-1. RPO(허용 데이터 유실 시간)·RTO(목표 복구 시간), 담당자·예산·보관 기간을 정한다.
-2. RDS 자동 백업·S3 Versioning/백업·필요한 EC2/EBS 백업·Redis 큐 영속성과 독립 백업을 구성한다. Docker 볼륨만으로 백업 완료라고 판단하지 않는다.
-3. 새 환경에 복원하고 DB 스키마·마이그레이션 이력·파일 참조·쿠폰 발급·삭제 요청을 대사한다. 개발·테스트 migration 명령을 운영에 재사용하지 않는다.
-4. 캐시는 재생성하고 큐는 선별 재처리한다. 실제 FCM·AI 호출과 음성 파일 정리는 검증 중 차단한다.
-5. 승인 후 구 서버 쓰기 차단 → 새 연결·트래픽 전환 → 제한된 쓰기 → Worker 단계적 재개 순서로 진행한다. 새 DB에 쓰기가 생긴 뒤 단순히 옛 DB로 되돌리지 않는다.
-6. 격리 환경에서 복원 훈련을 수행하고 RPO·RTO·누락·비용·임시 리소스 정리 결과를 기록한다.
+단일 EC2 재시작으로 인한 중단이 허용되지 않거나, 측정 결과 여러 인스턴스가 필요하면 **ECS/Fargate + ALB/ACM**을 검토한다. ECR digest·스테이징 검증·운영 승인은 유지하고, API 태스크와 Worker를 분리할 진입점(현재 없음), 작업 종료·재시도·중복 부작용, WebSocket 노드 간 이벤트 공유 및 SSE 재연결을 먼저 검증한다. 운영 DB·큐 상태와 비용을 고려해 여러 AZ에 API 태스크를 배치하고, 처음에는 **롤링 배포 + 실패 감지·롤백**으로 시작한다. 트래픽을 나눠 검증해야 할 때만 ECS의 blue/green을 검토한다. [ECS 롤링 배포 실패 감지](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html) · [ECS blue/green](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html)
 
 ## 24. 소셜 로그인(kakao) (이메일 로그인 → 이메일로 사용자를 찾음 → user.id로 JWT 발급 카카오 로그인 → 카카오 ID로 사용자를 찾음 → user.id로 JWT 발급)
 
@@ -953,59 +625,16 @@ curl https://api.<내도메인>/api-docs-json
 
 ## 30. CI (GitHub에 push/PR 할 때 서버 코드가 자동으로 설치·빌드·테스트되는지 확인)
 
-[CI]
+**현재 CI:** [`server-ci.yml`](.github/workflows/server-ci.yml)는 `main`·`develop` 대상 PR과 push에서 [`.nvmrc`](.nvmrc)의 Node로 `npm ci → npm run lint → npm run build → npm test -- --runInBand`를 실행한다. 통과는 코드 검사 결과이며 AWS 배포, 실제 서비스 준비 상태, 데이터 복원을 검증했다는 뜻이 아니다.
 
-- 1. workflow 폴더 만들기
-- 2. server-ci.yml 만들기
-- 3. lint / lint:fix 분리
-- 4. 로컬에서 CI 명령어 테스트
+**CD 도입 순서:** [23장 배포 절차](#23-aws-연동-ec2--docker)를 기준으로 진행한다.
 
----
+1. PR CI에 격리 DB·Redis 통합 테스트와 최종 컨테이너 검증을 추가한다. 기본 권한은 읽기로 제한한다. PR 작업에서 운영 시크릿과 배포 권한을 쓰지 않는다.
+2. 보호 브랜치에서 승인된 커밋을 한 번 빌드해 ECR에 올린다. 빌드·배포 역할은 분리하고, AWS OIDC를 쓰는 작업에만 `id-token: write`를 허용한다.
+3. 스테이징에 이미지 digest를 지정해 배포하고 마이그레이션·헬스 체크·스모크 결과를 기록한다.
+4. 운영 승인을 받은 뒤 같은 digest를 반영한다. 배포 기록과 이전 정상 이미지를 보관해 실패 시 되돌릴 수 있게 한다.
 
-[CD]
-
-- 1. EC2에 프로젝트 clone
-
-/home/ubuntu/loop_server
-
-- 2. EC2에 .env.production 생성
-
-- 3. EC2에서 최초 수동 실행 확인
-
-npm ci
-npm run build
-pm2 start dist/main.js --name loop-server
-pm2 save
-
-- 4. GitHub Secrets 등록
-
-EC2_HOST
-EC2_USER
-EC2_SSH_KEY
-EC2_PROJECT_PATH
-
-- 5. server-cd.yml 생성
-
-.github/workflows/server-cd.yml
-
-- 6. main 브랜치 push 시 실행되도록 설정
-
-- 7. CD 실행 명령어 작성
-
-cd $EC2_PROJECT_PATH
-git pull origin main
-npm ci
-npm run build
-pm2 restart loop-server
-
-- 8. main 브랜치에 push
-
-- 9. GitHub Actions 탭에서 Server CD 성공 확인
-
-- 10. EC2에서 배포 상태 확인
-
-pm2 list
-pm2 logs loop-server
+외부 GitHub Actions는 지원되는 버전을 검토하고, 배포 워크플로에서는 검토한 전체 커밋 SHA로 고정한다. 관리 중인 Actions 업데이트는 검토 가능한 PR로 받는다. [GitHub Actions 보안 가이드](https://docs.github.com/en/actions/reference/security/secure-use)
 
 ## 31. API 보안 점검
 
