@@ -207,6 +207,11 @@ describe('복원 검증 서버의 정적 배선', () => {
       './config/restore.config',
     );
     const options = rootOptions('BullModule', '@nestjs/bullmq', 'forRootAsync');
+    const redisOptions = valueImport(
+      appSource,
+      'createRedisConnectionOptions',
+      './config/redis.config',
+    );
     const factory = property(options, 'useFactory');
     if (!ts.isArrowFunction(factory))
       throw new Error('Expected a BullMQ factory.');
@@ -217,6 +222,9 @@ describe('복원 검증 서버의 정적 배선', () => {
 
     expect(property(asObject(body), 'skipMetasUpdate').getText()).toBe(
       `${restoreMode}(${config})`,
+    );
+    expect(property(asObject(body), 'connection').getText()).toBe(
+      `${redisOptions}(${config})`,
     );
   });
 

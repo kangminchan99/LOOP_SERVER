@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 // ConfigModule, ConfigService 추가 (환경변수 로드)
 import { BullModule } from '@nestjs/bullmq';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, DiscoveryModule } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AdminSseModule } from './admin-sse/admin-sse.module';
@@ -17,6 +17,7 @@ import { ChatModule } from './chat/chat.module';
 import { CommentsModule } from './comments/comments.module';
 import { createThrottlerOptions } from './config/throttler.config';
 import { createDatabaseOptions } from './config/database.config';
+import { createRedisConnectionOptions } from './config/redis.config';
 import {
   getRestoreMode,
   validateRestoreEnvironment,
@@ -24,9 +25,11 @@ import {
 import { RestoreReadOnlyGuard } from './common/guards/restore-read-only.guard';
 import { RestoreSafetyService } from './common/services/restore-safety.service';
 import { CouponsModule } from './coupons/coupons.module';
+import { HealthModule } from './health/health.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { PostsModule } from './posts/posts.module';
 import { NotificationQueueModule } from './queues/notification-queue/notification-queue.module';
+import { ShutdownModule } from './shutdown/shutdown.module';
 import { UploadModule } from './upload/upload.module';
 import { UserBlocksModule } from './user-blocks/user-blocks.module';
 import { UsersModule } from './users/users.module';
@@ -64,10 +67,7 @@ import { PostAudioCleanupQueueModule } from './queues/post-audio-cleanup-queue/p
       useFactory: (config: ConfigService) => ({
         // 복원 중 큐 초기화 메타데이터 쓰기도 건너뛴다.
         skipMetasUpdate: getRestoreMode(config),
-        connection: {
-          host: config.getOrThrow<string>('REDIS_HOST'),
-          port: Number(config.getOrThrow<string>('REDIS_PORT')),
-        },
+        connection: createRedisConnectionOptions(config),
       }),
     }),
 
@@ -79,6 +79,9 @@ import { PostAudioCleanupQueueModule } from './queues/post-audio-cleanup-queue/p
     }),
     CouponsModule,
     CacheModule,
+    HealthModule,
+    ShutdownModule,
+    DiscoveryModule,
     UsersModule,
     AuthModule,
     PostsModule,

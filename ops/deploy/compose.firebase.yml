@@ -1,0 +1,12 @@
+services:
+  api:
+    # Include this file only when the target environment permits external effects.
+    environment:
+      FIREBASE_SERVICE_ACCOUNT_PATH: /run/secrets/loop-firebase-service-account.json
+    volumes:
+      - type: bind
+        source: '${LOOP_FIREBASE_CREDENTIAL_FILE:?Set the absolute host path of the environment Firebase JSON}'
+        target: /run/secrets/loop-firebase-service-account.json
+        read_only: true
+        bind:
+          create_host_path: false

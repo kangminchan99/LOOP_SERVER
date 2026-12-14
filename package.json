@@ -14,6 +14,7 @@
     "start:debug": "NODE_ENV=development nest start --debug --watch",
     "start:prod": "NODE_ENV=production node dist/main",
     "start:restore": "NODE_ENV=production ENV_FILE_PATH=.env.restore RESTORE_MODE=true WORKERS_ENABLED=false EXTERNAL_EFFECTS_ENABLED=false DB_SYNC=false node dist/main",
+    "migration:prod:run": "node dist/database/run-production-migrations.js",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\"",
     "lint:fix": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "typeorm:dev": "NODE_ENV=development typeorm-ts-node-commonjs",
@@ -33,6 +34,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1051.0",
+    "@aws-sdk/credential-providers": "3.1051.0",
     "@aws-sdk/s3-request-presigner": "^3.1057.0",
     "@nestjs/bullmq": "^11.0.4",
     "@nestjs/common": "^11.0.1",

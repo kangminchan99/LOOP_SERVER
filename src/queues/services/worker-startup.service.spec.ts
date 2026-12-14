@@ -1,6 +1,7 @@
-import { BullRegistrar } from '@nestjs/bullmq';
+import { BullRegistrar, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { DiscoveryService } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
 import { PostAudioCleanupQueueService } from '../post-audio-cleanup-queue/services/post-audio-cleanup-queue.service';
@@ -9,6 +10,7 @@ import { WorkerStartupService } from './worker-startup.service';
 describe('Worker 시작 제어', () => {
   const get = jest.fn<unknown, [string]>();
   const register = jest.fn<void, []>();
+  const getProviders = jest.fn<{ instance: unknown }[], []>();
   const registerScheduler = jest.fn<Promise<void>, []>();
   const warn = jest.fn<void, [unknown, ...unknown[]]>();
   let settings: Record<string, unknown>;
@@ -24,6 +26,7 @@ describe('Worker 시작 제어', () => {
     get.mockReset().mockImplementation((key) => settings[key]);
     registerScheduler.mockReset().mockResolvedValue(undefined);
     register.mockReset();
+    getProviders.mockReset().mockReturnValue([]);
     warn.mockReset();
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(warn);
 
@@ -33,6 +36,7 @@ describe('Worker 시작 제어', () => {
         WorkerStartupService,
         { provide: ConfigService, useValue: { get } },
         { provide: BullRegistrar, useValue: { register } },
+        { provide: DiscoveryService, useValue: { getProviders } },
         {
           provide: PostAudioCleanupQueueService,
           useValue: { registerScheduler },
@@ -148,6 +152,35 @@ describe('Worker 시작 제어', () => {
     expect(warn).toHaveBeenCalledWith(
       '외부 작업 비활성화로 음성 정리 스케줄 등록을 건너뜁니다.',
     );
+  });
+
+  it('does not look up or create Workers when they were not started', async () => {
+    settings.WORKERS_ENABLED = 'false';
+    await module.init();
+    await service.closeWorkers();
+
+    expect(getProviders).not.toHaveBeenCalled();
+  });
+
+  it('waits for registered Worker close without forcing or pausing the queue', async () => {
+    const close = jest.fn<Promise<void>, []>().mockResolvedValue(undefined);
+    class TestProcessor extends WorkerHost {
+      override process(): Promise<unknown> {
+        return Promise.resolve();
+      }
+    }
+    const processor = new TestProcessor();
+    Object.defineProperty(processor, 'worker', { value: { close } });
+    getProviders.mockReturnValue([
+      { instance: undefined },
+      { instance: processor },
+    ]);
+    await module.init();
+
+    await service.closeWorkers();
+
+    expect(close).toHaveBeenCalledWith();
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('스케줄 등록이 완료될 때까지 Worker를 시작하지 않는다', async () => {

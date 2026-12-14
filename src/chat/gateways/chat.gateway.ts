@@ -14,6 +14,7 @@ import {
   getRestoreMode,
   RESTORE_READ_ONLY_MESSAGE,
 } from '../../config/restore.config';
+import { ShutdownState } from '../../shutdown/shutdown-state.service';
 import { ChatMessageResponseDto } from '../dto/chat-message-response.dto';
 import { SendChatMessageDto } from '../dto/send-chat-message.dto';
 import { ChatMessagesService } from '../services/chat-messages.service';
@@ -51,6 +52,7 @@ export class ChatGateway implements OnGatewayConnection {
     private readonly chatMessagesService: ChatMessagesService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly shutdown: ShutdownState,
   ) {}
 
   // 1. 소켓 연결 시 accessToken 검증 후 userId 저장
@@ -82,20 +84,25 @@ export class ChatGateway implements OnGatewayConnection {
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() body: { roomId: number },
   ) {
-    const userId = this.getAuthenticatedUserId(client);
+    return this.runWhileServing(async () => {
+      const userId = this.getAuthenticatedUserId(client);
 
-    await this.chatMessagesService.assertActiveParticipant(userId, body.roomId);
+      await this.chatMessagesService.assertActiveParticipant(
+        userId,
+        body.roomId,
+      );
 
-    const roomName = this.createRoomName(body.roomId);
+      const roomName = this.createRoomName(body.roomId);
 
-    await client.join(roomName);
+      await client.join(roomName);
 
-    return {
-      event: 'chat:joined',
-      data: {
-        roomId: body.roomId,
-      },
-    };
+      return {
+        event: 'chat:joined',
+        data: {
+          roomId: body.roomId,
+        },
+      };
+    });
   }
 
   // 3. 메시지 저장 후 같은 room에 실시간 전송
@@ -112,20 +119,41 @@ export class ChatGateway implements OnGatewayConnection {
       });
     }
 
-    const userId = this.getAuthenticatedUserId(client);
+    return this.runWhileServing(async () => {
+      const userId = this.getAuthenticatedUserId(client);
 
-    const message = await this.chatMessagesService.createMessage(userId, body);
+      const message = await this.chatMessagesService.createMessage(
+        userId,
+        body,
+      );
 
-    const response = ChatMessageResponseDto.fromEntity(message);
+      const response = ChatMessageResponseDto.fromEntity(message);
 
-    const roomName = this.createRoomName(body.roomId);
+      const roomName = this.createRoomName(body.roomId);
 
-    this.server.to(roomName).emit('chat:message', response);
+      this.server.to(roomName).emit('chat:message', response);
 
-    return {
-      event: 'chat:sent',
-      data: response,
-    };
+      return {
+        event: 'chat:sent',
+        data: response,
+      };
+    });
+  }
+
+  private async runWhileServing<T>(work: () => Promise<T>): Promise<T> {
+    const release = this.shutdown.tryBeginWork();
+    if (!release) {
+      throw new WsException({
+        code: 'SERVER_SHUTTING_DOWN',
+        message: '서버를 교체하고 있습니다. 잠시 후 다시 시도해 주세요.',
+      });
+    }
+
+    try {
+      return await work();
+    } finally {
+      release();
+    }
   }
 
   // 인증된 소켓의 userId를 가져온다.

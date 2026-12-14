@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { BullModule, BullRegistrar, getQueueToken } from '@nestjs/bullmq';
 import { Logger, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { DiscoveryModule } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
 import { Queue } from 'bullmq';
 import type { DataSource } from 'typeorm';
+import { deferred } from '../helpers/deferred';
 import {
   CLEANUP_EXPIRED_POST_AUDIO_JOB,
   POST_AUDIO_CLEANUP_INTERVAL_MS,
@@ -81,6 +83,7 @@ describe('음성 정리 스케줄 + Nest Worker + 실제 테스트 Redis', () =>
     repository.findExpiredUnattached.mockResolvedValue([]);
     module = await Test.createTestingModule({
       imports: [
+        DiscoveryModule,
         ConfigModule.forRoot({
           isGlobal: true,
           ignoreEnvFile: true,
@@ -170,6 +173,35 @@ describe('음성 정리 스케줄 + Nest Worker + 실제 테스트 Redis', () =>
     expect(await queue.getJobSchedulersCount()).toBe(1);
     expect(await queue.getGlobalConcurrency()).toBe(1);
     expectNoDataEffects();
+  });
+
+  it('종료 요청은 진행 중인 작업을 기다리고 대기열 전체를 멈추지 않는다', async () => {
+    const entered = deferred<void>();
+    const finish = deferred<[]>();
+    repository.findExpiredUnattached.mockImplementationOnce(() => {
+      entered.resolve();
+      return finish.promise;
+    });
+
+    try {
+      await module!.init();
+      await entered.promise;
+      const nextJob = await queue.add(CLEANUP_EXPIRED_POST_AUDIO_JOB, {});
+      const startup = module!.get(WorkerStartupService);
+      const closing = startup.closeWorkers();
+
+      expect(await queue.getActiveCount()).toBe(1);
+      expect(await queue.isPaused()).toBe(false);
+      finish.resolve([]);
+      await closing;
+
+      expect(await queue.getCompletedCount()).toBe(1);
+      expect(await nextJob.getState()).toBe('waiting');
+      expect(repository.findExpiredUnattached).toHaveBeenCalledTimes(1);
+      expect(storage.deletePostAudioFile).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve([]);
+    }
   });
 
   it('Worker를 끄면 기존 대기 작업과 스케줄을 처리하지 않는다', async () => {

@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
+import { createRedisConnectionOptions } from '../config/redis.config';
 import { getRestoreMode } from '../config/restore.config';
 
 @Injectable()
@@ -15,13 +16,20 @@ export class CacheService implements OnModuleDestroy {
       this.redis = null;
       return;
     }
-    // .env의 REDIS_HOST, REDIS_PORT 값을 사용해 Redis에 연결한다.
     // maxRetriesPerRequest는 Redis 장애 시 요청을 너무 오래 붙잡지 않도록 제한한다.
     this.redis = new Redis({
-      host: this.config.getOrThrow<string>('REDIS_HOST'),
-      port: Number(this.config.getOrThrow<string>('REDIS_PORT')),
+      ...createRedisConnectionOptions(this.config),
       maxRetriesPerRequest: 2,
     });
+  }
+
+  async pingForReadiness(): Promise<boolean> {
+    // 복원 검증에서는 Redis를 의도적으로 사용하지 않는다.
+    if (!this.redis) return true;
+    // 연결 중인 Redis의 대기열에는 검사 명령을 쌓지 않는다.
+    if (this.redis.status !== 'ready') return false;
+
+    return (await this.redis.ping()) === 'PONG';
   }
 
   // Redis에 저장된 JSON 문자열을 꺼내 객체로 변환한다.

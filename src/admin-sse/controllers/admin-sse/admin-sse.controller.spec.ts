@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { ShutdownState } from '../../../shutdown/shutdown-state.service';
 import { AdminSseService } from '../../services/admin-sse.service';
 import { AdminSseController } from './admin-sse.controller';
 
@@ -10,7 +11,10 @@ describe('AdminSseController', () => {
     jest.useFakeTimers();
     const module = await Test.createTestingModule({
       controllers: [AdminSseController],
-      providers: [{ provide: AdminSseService, useValue: status }],
+      providers: [
+        ShutdownState,
+        { provide: AdminSseService, useValue: status },
+      ],
     }).compile();
     controller = module.get(AdminSseController);
   });

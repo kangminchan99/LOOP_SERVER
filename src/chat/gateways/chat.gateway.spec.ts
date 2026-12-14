@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { WsException } from '@nestjs/websockets';
 import { Server } from 'socket.io';
 import { RESTORE_READ_ONLY_MESSAGE } from '../../config/restore.config';
+import { ShutdownState } from '../../shutdown/shutdown-state.service';
 import { ChatMessageResponseDto } from '../dto/chat-message-response.dto';
 import { SendChatMessageDto } from '../dto/send-chat-message.dto';
 import { ChatMessage, ChatMessageType } from '../entities/chat-message.entity';
@@ -35,6 +36,7 @@ describe('ChatGateway restore protection', () => {
     const module = await Test.createTestingModule({
       providers: [
         ChatGateway,
+        ShutdownState,
         {
           provide: ChatMessagesService,
           useValue: { createMessage, assertActiveParticipant },
@@ -51,6 +53,7 @@ describe('ChatGateway restore protection', () => {
 
     return {
       gateway,
+      shutdown: module.get(ShutdownState),
       createMessage,
       assertActiveParticipant,
       verify,

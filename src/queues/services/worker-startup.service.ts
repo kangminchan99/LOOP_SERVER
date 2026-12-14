@@ -1,7 +1,8 @@
-import { BullRegistrar } from '@nestjs/bullmq';
+import { BullRegistrar, WorkerHost } from '@nestjs/bullmq';
 import type { OnApplicationBootstrap } from '@nestjs/common';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { DiscoveryService } from '@nestjs/core';
 import { getExternalEffectsEnabled } from '../../config/external-effects.config';
 import { getRestoreMode } from '../../config/restore.config';
 import { getWorkersEnabled } from '../../config/worker.config';
@@ -10,11 +11,13 @@ import { PostAudioCleanupQueueService } from '../post-audio-cleanup-queue/servic
 @Injectable()
 export class WorkerStartupService implements OnApplicationBootstrap {
   private readonly logger = new Logger(WorkerStartupService.name);
+  private registered = false;
 
   constructor(
     private readonly configService: ConfigService,
     private readonly bullRegistrar: BullRegistrar,
     private readonly audioCleanupQueueService: PostAudioCleanupQueueService,
+    private readonly discovery: DiscoveryService,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -43,5 +46,21 @@ export class WorkerStartupService implements OnApplicationBootstrap {
 
     // 4. 준비가 끝나면 등록된 Processor의 Worker를 생성한다.
     this.bullRegistrar.register();
+    this.registered = true;
+  }
+
+  async closeWorkers(): Promise<void> {
+    // Skipped registration in restore/API-only mode leaves no Workers to close.
+    if (!this.registered) return;
+
+    await Promise.all(
+      this.discovery
+        .getProviders()
+        .map((provider) => provider.instance as unknown)
+        .filter(
+          (instance): instance is WorkerHost => instance instanceof WorkerHost,
+        )
+        .map((processor) => processor.worker.close()),
+    );
   }
 }

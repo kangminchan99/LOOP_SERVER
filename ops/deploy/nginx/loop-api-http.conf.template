@@ -1,0 +1,23 @@
+# Install this server block first when bootstrapping an HTTP-01 certificate.
+server {
+    listen 80;
+    server_name __LOOP_API_HOST__;
+    server_tokens off;
+    access_log off;
+
+    if ($host != __LOOP_API_HOST__) { return 404; }
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/loop-acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location ~* ^/(?:livez|readyz|api-docs(?:-json|-yaml)?)(?:/|$) {
+        return 404;
+    }
+
+    location / {
+        return 308 https://__LOOP_API_HOST__$request_uri;
+    }
+}

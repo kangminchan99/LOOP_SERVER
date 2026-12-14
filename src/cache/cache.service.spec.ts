@@ -11,6 +11,8 @@ jest.mock('ioredis', () => ({
 describe('CacheService restore isolation', () => {
   const redisConstructor = jest.mocked(Redis);
   const redis = {
+    status: 'ready',
+    ping: jest.fn<Promise<string>, []>(),
     get: jest.fn<Promise<string | null>, [string]>(),
     set: jest.fn<Promise<'OK'>, [string, string, string, number]>(),
     scanStream: jest.fn<
@@ -42,6 +44,7 @@ describe('CacheService restore isolation', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    redis.status = 'ready';
     redisConstructor.mockReturnValue(redis as unknown as Redis);
     redis.set.mockResolvedValue('OK');
     redis.del.mockResolvedValue(1);
@@ -57,6 +60,7 @@ describe('CacheService restore isolation', () => {
       throw new Error('복원 모드에서는 직렬화도 필요하지 않습니다.');
     });
 
+    await expect(cache.pingForReadiness()).resolves.toBe(true);
     await expect(cache.getJson('posts:1')).resolves.toBeNull();
     await expect(
       cache.setJson('posts:1', { toJSON }, 60),
@@ -68,8 +72,31 @@ describe('CacheService restore isolation', () => {
     expect(getOrThrow).not.toHaveBeenCalled();
     expect(toJSON).not.toHaveBeenCalled();
     for (const method of Object.values(redis)) {
-      expect(method).not.toHaveBeenCalled();
+      if (typeof method === 'function') expect(method).not.toHaveBeenCalled();
     }
+  });
+
+  it('does not queue PING while Redis is reconnecting', async () => {
+    redis.status = 'reconnecting';
+    const { config } = createConfig('false');
+    const cache = new CacheService(config);
+
+    await expect(cache.pingForReadiness()).resolves.toBe(false);
+    expect(redis.ping).not.toHaveBeenCalled();
+  });
+
+  it('requires PONG and propagates a Redis error to the readiness check', async () => {
+    const { config } = createConfig('false');
+    const cache = new CacheService(config);
+    const failure = new Error('Redis unavailable');
+    redis.ping
+      .mockResolvedValueOnce('PONG')
+      .mockResolvedValueOnce('unexpected')
+      .mockRejectedValueOnce(failure);
+
+    await expect(cache.pingForReadiness()).resolves.toBe(true);
+    await expect(cache.pingForReadiness()).resolves.toBe(false);
+    await expect(cache.pingForReadiness()).rejects.toBe(failure);
   });
 
   it.each(['false', undefined])(

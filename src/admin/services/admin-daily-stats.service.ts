@@ -54,7 +54,11 @@ export class AdminDailyStatsService {
     );
 
     return this.dataSource.transaction(async (manager) => {
-      await manager.clear(DailyServiceStat);
+      // 동시 재집계가 결과를 덮어쓰지 않도록 직렬화한다. 앱에는 TRUNCATE 권한이 없다.
+      await manager.query(
+        'LOCK TABLE "daily_service_stats" IN SHARE ROW EXCLUSIVE MODE',
+      );
+      await manager.deleteAll(DailyServiceStat);
 
       const entities = stats.map((stat) =>
         manager.create(DailyServiceStat, stat),

@@ -16,6 +16,7 @@ RUN npm ci --only=production
 
 # ─── Stage 2: Production ─────────────────────────────────────────
 FROM node:24.21.0-alpine3.24 AS production
+ENV NODE_ENV=production
 
 # 게시글 음성의 실제 코덱과 길이를 확인하는 ffprobe 설치
 RUN apk add --no-cache ffmpeg

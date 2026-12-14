@@ -98,6 +98,22 @@ describe('UploadService', () => {
     expect(sign).not.toHaveBeenCalled();
   };
 
+  it('복원 모드에서는 외부 작업 값이 잘못 켜져도 S3 쓰기를 차단한다', async () => {
+    config.RESTORE_MODE = 'true';
+    config.EXTERNAL_EFFECTS_ENABLED = 'true';
+
+    await expect(service.uploadProfileImage(42, file)).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    await expect(
+      service.uploadPostAudioFile('post-audio/test.m4a', inputBuffer),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(
+      service.deletePostAudioFile('post-audio/test.m4a'),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expectNoUploadWork();
+  });
+
   describe('외부 작업이 비활성화된 경우에도 프로필 조회는 허용한다', () => {
     beforeEach(() => {
       config.EXTERNAL_EFFECTS_ENABLED = 'false';

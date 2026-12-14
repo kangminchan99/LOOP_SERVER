@@ -1,0 +1,66 @@
+services:
+  api:
+    # Use the same published image in staging and production. Never build on the host.
+    image: '${LOOP_IMAGE_REPOSITORY:?Set the image repository without a tag}@sha256:${LOOP_IMAGE_DIGEST_HEX:?Set the 64-character image digest without sha256:}'
+    init: true
+    restart: unless-stopped
+    ports:
+      # Only host Nginx and local probes should use this port.
+      - '127.0.0.1:3000:3000'
+    stop_signal: SIGTERM
+    stop_grace_period: 35s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
+    environment:
+      # Pass only app settings. Never forward AWS keys or MIGRATION_DB_*.
+      NODE_ENV: production
+      PORT: '3000'
+      DB_SYNC: 'false'
+      LOAD_TEST_MODE: 'false'
+      RESTORE_MODE: '${RESTORE_MODE:-false}'
+      WORKERS_ENABLED: '${WORKERS_ENABLED:?Set WORKERS_ENABLED to true or false}'
+      EXTERNAL_EFFECTS_ENABLED: '${EXTERNAL_EFFECTS_ENABLED:?Set EXTERNAL_EFFECTS_ENABLED to true or false}'
+      TRUSTED_PROXY_IP: '${TRUSTED_PROXY_IP:-}'
+      ADMIN_WEB_ORIGIN: '${ADMIN_WEB_ORIGIN:-}'
+      DB_HOST: '${DB_HOST:?Set the app database host}'
+      DB_PORT: '${DB_PORT:-5432}'
+      DB_USER: '${DB_USER:?Set the app database role}'
+      DB_PASSWORD: '${DB_PASSWORD:?Set the app database password}'
+      DB_NAME: '${DB_NAME:?Set the app database name}'
+      DB_SSL_CA: '${DB_SSL_CA:?Set the database CA PEM contents}'
+      DB_POOL_MAX: '${DB_POOL_MAX:-20}'
+      DB_POOL_IDLE_TIMEOUT_MS: '${DB_POOL_IDLE_TIMEOUT_MS:-30000}'
+      DB_POOL_CONNECTION_TIMEOUT_MS: '${DB_POOL_CONNECTION_TIMEOUT_MS:-2000}'
+      JWT_SECRET: '${JWT_SECRET:?Set the access token signing secret}'
+      JWT_EXPIRES_IN: '${JWT_EXPIRES_IN:?Set the access token lifetime}'
+      JWT_REFRESH_SECRET: '${JWT_REFRESH_SECRET:?Set the refresh token signing secret}'
+      JWT_REFRESH_EXPIRES_IN: '${JWT_REFRESH_EXPIRES_IN:?Set the refresh token lifetime}'
+      KAKAO_APP_ID: '${KAKAO_APP_ID:-}'
+      GOOGLE_CLIENT_ID: '${GOOGLE_CLIENT_ID:-}'
+      AWS_REGION: '${AWS_REGION:?Set the S3 bucket region}'
+      AWS_S3_BUCKET: '${AWS_S3_BUCKET:?Set the environment-specific S3 bucket}'
+      AWS_S3_SIGNED_URL_EXPIRES_IN: '${AWS_S3_SIGNED_URL_EXPIRES_IN:-300}'
+      REDIS_HOST: '${REDIS_HOST:?Set the Redis host}'
+      REDIS_PORT: '${REDIS_PORT:-6379}'
+      REDIS_TLS: 'true'
+      REDIS_USERNAME: '${REDIS_USERNAME:-}'
+      REDIS_PASSWORD: '${REDIS_PASSWORD:?Set the Redis password}'
+      REDIS_TLS_CA: '${REDIS_TLS_CA:-}'
+      AI_SUMMARY_ENABLED: '${AI_SUMMARY_ENABLED:-false}'
+      OPENAI_API_KEY: '${OPENAI_API_KEY:-}'
+      OPENAI_MODEL: '${OPENAI_MODEL:-gpt-4o-mini}'
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3000/readyz', { signal: AbortSignal.timeout(2000) })
+          .then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s

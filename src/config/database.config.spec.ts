@@ -1,5 +1,15 @@
 import { ConfigService } from '@nestjs/config';
+import { rootCertificates } from 'node:tls';
 import { createDatabaseOptions } from './database.config';
+
+const testCa = rootCertificates[0];
+const productionDb = {
+  DB_HOST: 'db.loop.example',
+  DB_USER: 'loop_app',
+  DB_PASSWORD: 'test-only-password',
+  DB_NAME: 'loop',
+  DB_SSL_CA: testCa,
+};
 
 function createConfig(values: Record<string, unknown> = {}): ConfigService {
   const config = new ConfigService();
@@ -90,6 +100,7 @@ describe('데이터베이스 연결 설정', () => {
     '일반 모드 NODE_ENV=%s DB_SYNC=%s의 동기화 여부는 %s다',
     (environment, dbSync, expected) => {
       const options = createPostgresOptions({
+        ...productionDb,
         NODE_ENV: environment,
         DB_SYNC: dbSync,
       });
@@ -116,7 +127,6 @@ describe('데이터베이스 연결 설정', () => {
   );
 
   it.each([
-    ['production', { rejectUnauthorized: false }],
     ['development', false],
     ['test', false],
     [undefined, false],
@@ -135,10 +145,10 @@ describe('데이터베이스 연결 설정', () => {
     '복원 모드 NODE_ENV=%s DB_SYNC=%s에서는 스키마 변경을 모두 차단한다',
     (environment, dbSync) => {
       const options = createPostgresOptions({
+        ...productionDb,
         RESTORE_MODE: 'true',
         NODE_ENV: environment,
         DB_SYNC: dbSync,
-        DB_SSL_CA: 'test-restore-ca',
       });
 
       expect(options.synchronize).toBe(false);
@@ -157,9 +167,9 @@ describe('데이터베이스 연결 설정', () => {
 
   it('운영 복원 모드의 모든 풀 연결에 읽기 전용 설정과 CA 검증을 추가하고 풀 한도를 보존한다', () => {
     const options = createPostgresOptions({
+      ...productionDb,
       RESTORE_MODE: 'true',
       NODE_ENV: 'production',
-      DB_SSL_CA: 'test-restore-ca',
       DB_POOL_MAX: '3',
       DB_POOL_IDLE_TIMEOUT_MS: '1000',
       DB_POOL_CONNECTION_TIMEOUT_MS: '1500',
@@ -167,7 +177,7 @@ describe('데이터베이스 연결 설정', () => {
 
     expect(options.ssl).toEqual({
       rejectUnauthorized: true,
-      ca: 'test-restore-ca',
+      ca: testCa,
     });
     expect(options.extra).toEqual({
       max: 3,
@@ -184,22 +194,77 @@ describe('데이터베이스 연결 설정', () => {
       const options = createPostgresOptions({
         RESTORE_MODE: 'true',
         NODE_ENV: environment,
-        DB_SSL_CA: 'test-restore-ca',
+        DB_SSL_CA: testCa,
       });
 
       expect(options.ssl).toBe(false);
     },
   );
 
-  it('일반 운영 모드에서는 CA 값이 있어도 기존 SSL 정책을 유지한다', () => {
+  it('일반 운영 앱은 CA로 검증하고 확장을 자동 설치하지 않는다', () => {
     const options = createPostgresOptions({
+      ...productionDb,
       RESTORE_MODE: 'false',
       NODE_ENV: 'production',
-      DB_SSL_CA: 'test-restore-ca',
     });
 
-    expect(options.ssl).toEqual({ rejectUnauthorized: false });
+    expect(options.ssl).toEqual({ rejectUnauthorized: true, ca: testCa });
+    expect(options.installExtensions).toBe(false);
+    expect(options.extra).not.toHaveProperty('options');
   });
+
+  it.each([undefined, '', '  ', 'not a PEM', 42])(
+    '운영 DB 연결에 CA가 없거나 올바르지 않으면 거절한다 (%s)',
+    (ca) => {
+      expect(() =>
+        createPostgresOptions({
+          ...productionDb,
+          NODE_ENV: 'production',
+          DB_SSL_CA: ca,
+          MIGRATION_DB_SSL_CA: testCa,
+        }),
+      ).toThrow('DB_SSL_CA');
+    },
+  );
+
+  it.each(['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME'])(
+    '운영에서 %s가 없으면 PG 기본값으로 연결하지 않는다',
+    (field) => {
+      expect(() =>
+        createPostgresOptions({
+          ...productionDb,
+          NODE_ENV: 'production',
+          [field]: '',
+        }),
+      ).toThrow(field);
+    },
+  );
+
+  it.each(['/tmp', 'postgres://db.loop.example'])(
+    '운영 DB_HOST에 소켓 또는 URL %s를 허용하지 않는다',
+    (host) => {
+      expect(() =>
+        createPostgresOptions({
+          ...productionDb,
+          NODE_ENV: 'production',
+          DB_HOST: host,
+        }),
+      ).toThrow('DB_HOST');
+    },
+  );
+
+  it.each(['', '0', '65536', '1.5', 'invalid'])(
+    '운영 DB_PORT에 잘못된 값 %s를 허용하지 않는다',
+    (port) => {
+      expect(() =>
+        createPostgresOptions({
+          ...productionDb,
+          NODE_ENV: 'production',
+          DB_PORT: port,
+        }),
+      ).toThrow('DB_PORT');
+    },
+  );
 
   it.each([null, '', 'TRUE', 'false ', true, false, 1])(
     'RESTORE_MODE=%s를 일반 연결 설정으로 묵인하지 않는다',

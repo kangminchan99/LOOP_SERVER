@@ -6,9 +6,10 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { interval, map, Observable } from 'rxjs';
+import { interval, map, Observable, takeUntil } from 'rxjs';
 import { AdminGuard } from '../../../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
+import { ShutdownState } from '../../../shutdown/shutdown-state.service';
 import { AdminSseService } from '../../services/admin-sse.service';
 
 @ApiTags('admin-sse')
@@ -16,7 +17,10 @@ import { AdminSseService } from '../../services/admin-sse.service';
 @UseGuards(JwtAuthGuard, AdminGuard)
 @Controller('admin/sse')
 export class AdminSseController {
-  constructor(private readonly adminSseService: AdminSseService) {}
+  constructor(
+    private readonly adminSseService: AdminSseService,
+    private readonly shutdown: ShutdownState,
+  ) {}
 
   @ApiOperation({
     summary: '관리자 서버 상태 SSE 스트림',
@@ -35,6 +39,7 @@ export class AdminSseController {
         type: 'server_status',
         data: this.adminSseService.getServerStatus(),
       })),
+      takeUntil(this.shutdown.draining$),
     );
   }
 }

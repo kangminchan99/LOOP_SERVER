@@ -439,7 +439,7 @@ Flutter App → CloudFront CDN → S3
 
 ## 23. AWS 연동 EC2 + Docker
 
-**상태: 배포 준비 및 운영 절차.** 현재 저장소에는 멀티스테이지 [Dockerfile](Dockerfile), Node 버전 고정, [서버 CI](.github/workflows/server-ci.yml), 음성 첨부 API가 있다. AWS 배포, 운영 마이그레이션, CD, IaC, 전용 헬스 체크와 실제 AWS 음성 재생 검증은 완료되지 않았다.
+**상태: 배포 준비 및 운영 절차.** 현재 저장소에는 멀티스테이지 [Dockerfile](Dockerfile), Node 버전 고정, [서버 CI](.github/workflows/server-ci.yml), 음성 첨부 API, [전용 헬스 체크](src/health/health.controller.ts)가 있다. 실제 AWS 배포·운영 DB 마이그레이션·음성 재생 검증 및 CD·IaC 적용은 아직 하지 않았다.
 
 - 배포·운영 데이터 변경 전에 [AWS 백업·복원 운영 절차](docs/aws-backup-restore.md)를 먼저 확인한다.
 - 대상 AWS 계정·리전·환경, 변경 범위, 비용 한도, 승인자, 중단·복구 기준을 먼저 기록한다. 실습용 버킷이나 DB라고 가정하고 작업하지 않는다.
@@ -460,10 +460,62 @@ API:  Flutter → HTTPS(Nginx) → NestJS → 비공개 RDS / Redis·BullMQ / S3
 | --- | --- | --- |
 | 실행 이미지 | [.nvmrc](.nvmrc)와 [Dockerfile](Dockerfile)의 검증된 Node LTS를 맞춘다. 최신 메이저를 무조건 채택하지 않는다. 최종 실행 이미지에 `ffprobe`를 설치하고, 비루트 사용자로 음성 검사에 필요한 임시 디렉터리에만 쓰게 한다. | 대상 아키텍처의 최종 이미지에서 `ffprobe -version`이 성공하고, 정상 AAC-LC 파일과 손상·초과 파일을 올바르게 처리한다. |
 | 빌드 비밀정보 | [.dockerignore](.dockerignore)의 `.env*` 제외에 더해 Firebase 서비스 계정 JSON·개인 키·로컬 자격증명 경로를 제외한다. `.gitignore`와 Docker 제외 규칙은 다르다. 현재 Git에서 `.env.staging`·루트 `.env`가 자동 제외되지 않으므로 실비밀을 만들거나 커밋하기 전에 규칙을 점검한다. | 깨끗한 CI 체크아웃에서 빌드하고, 빌드 컨텍스트·이미지·로그에 비밀 값이 없다. 작업 폴더 전체를 EC2에 복사하지 않는다. |
-| DB 스키마와 계정 | [현재 DB 설정](src/config/database.config.ts)은 일반 운영에서 인증서 검증을 끄며 자동 마이그레이션도 하지 않는다. RDS CA 검증을 일반 운영에도 적용하고, **빈 DB 초기 스키마와 운영용 DataSource·마이그레이션 실행 경로**를 만든다. 확장 설치와 DDL은 별도 마이그레이션 계정에서 수행하고 앱 계정에 DDL·마스터 권한을 주지 않는다. 애플리케이션 시작 시 확장 자동 설치에 의존하지 않는다. | 빈 DB와 이전 릴리스 스키마에서 같은 운영 경로를 검증한다. `DB_SYNC=false`를 유지한다. `migration:dev:*`, `migration:test:*`, 테스트용 users/posts 마이그레이션으로 운영 DB를 만들지 않는다. |
-| S3·시크릿 | [S3 클라이언트](src/upload/services/upload/upload.service.ts)는 정적 자격증명 쌍을 직접 전달한다. 운영에서는 이를 제거해 SDK 기본 자격증명 체인과 EC2 인스턴스 역할을 사용하도록 구현한다. 권한은 대상 버킷과 필요한 경로·동작으로 제한한다. | JWT·DB·Firebase 비밀은 런타임에만 주입하고, 컨테이너 안에서 **의도한 환경 역할**로 S3 쓰기·서명·정리가 동작한다. |
-| Redis·큐 | [BullMQ](src/app.module.ts)와 [캐시](src/cache/cache.service.ts)는 현재 host/port만 설정한다. TLS·인증을 요구하는 관리형 Redis/Valkey에 연결하려면 두 클라이언트 모두 대응해야 한다. | 캐시 조회와 큐 등록·소비가 모두 정상이다. 운영 큐의 영속성·재시도·메모리 정책을 확인하며, 캐시 제거가 큐 데이터를 지우지 않게 한다. |
-| 상태 확인·종료 | 현재 `GET /`는 [Hello World](src/app.service.ts) 응답일 뿐이다. `/livez`(프로세스)와 `/readyz`(제한 시간 안에 필요한 DB·Redis 사용 가능)를 추가하고, 종료 신호 처리·신규 요청 차단·Worker 및 장기 연결 정리를 마련한다. | 의존성 장애가 준비 상태에 반영되고 종료 시 작업이 무조건 잘리지 않는다. S3 업로드·푸시·AI 호출은 헬스 체크마다 실행하지 않고 별도 스모크 테스트로 확인한다. |
+| DB 스키마와 계정 | [운영 앱 DB 설정](src/config/database.config.ts)은 RDS CA 검증을 요구하고 확장 자동 설치·동기화·자동 마이그레이션을 끈다. 초기 스키마와 이후 DDL은 별도 마이그레이션 계정에서만 실행한다. 실제 배포 환경에서는 앱 계정과 마이그레이션 계정을 분리하고, 앱 계정에 DDL·마스터 권한을 주지 않는다. | 빈 DB와 이전 릴리스 스키마에서 같은 운영 경로를 검증한다. `DB_SYNC=false`를 유지한다. `migration:dev:*`, `migration:test:*`, 테스트용 users/posts 마이그레이션으로 운영 DB를 만들지 않는다. |
+| S3·시크릿 | [S3 인증 설정](src/upload/s3-client.config.ts)은 일반 운영에서 EC2 역할만 사용한다. 개발은 기존 키를 사용하고 복원 검증은 별도의 GET 전용 자격증명을 요구한다. IAM 역할의 실제 연결과 버킷·경로 단위 권한 설정은 스테이징 작업에서 검증한다. | JWT·DB·Firebase 비밀은 런타임에만 주입하고, 컨테이너 안에서 **의도한 환경 역할**로 S3 쓰기·서명·정리가 동작한다. |
+| Redis·큐 | [공통 Redis 설정](src/config/redis.config.ts)을 BullMQ와 캐시에 적용했다. 운영 연결은 TLS 인증서 검증과 비밀번호가 필수다. 실제 관리형 Redis/Valkey 설정·접근 정책과 운영 큐 영속성은 스테이징에서 별도로 검증한다. | 캐시 조회와 큐 등록·소비가 모두 정상이다. 운영 큐의 영속성·재시도·메모리 정책을 확인하며, 캐시 제거가 큐 데이터를 지우지 않게 한다. |
+| 상태 확인·종료 | `/livez`는 HTTP 응답 가능 여부, `/readyz`는 1초 안에 PostgreSQL `SELECT 1`과 Redis `PING`에 성공했는지 확인한다. `SIGTERM`·`SIGINT`를 받으면 새 작업을 막고 이미 시작한 요청과 Worker 작업을 정리한다. | `/readyz`는 정상일 때 `200`, 의존성 오류·시간 초과·종료 준비 중에는 `503`이다. 정상 종료와 배포 후 연결 재시도는 격리 환경에서 확인한다. S3 업로드·푸시·AI 호출은 헬스 체크에 포함하지 않는다. |
+
+운영 초기 스키마 파일과 [운영 마이그레이션 전용 DataSource](src/database/data-source.production.ts)를 추가했다. 배포 실행 환경이 `NODE_ENV=production`과 `MIGRATION_DB_HOST`, `MIGRATION_DB_PORT`, `MIGRATION_DB_USER`, `MIGRATION_DB_PASSWORD`, `MIGRATION_DB_NAME`, `MIGRATION_DB_SSL_CA`(RDS CA PEM)를 명시적으로 주입한다. 앱의 `DB_*`나 로컬 환경 파일을 대신 읽지 않으며 자동 실행·동기화·확장 설치는 꺼 둔다. 이 설정은 NestJS 런타임 연결에는 적용되지 않는다.
+
+- 2026-12-14 로컬 검증: 격리된 빈 PostgreSQL 16에 빌드된 DataSource를 TLS와 전용 비관리자 계정으로 연결했다. 다른 CA는 거절됐다. 첫 실행에서 초기 마이그레이션 1개와 빈 앱 테이블 15개가 생성됐고, 새 프로세스의 두 번째 실행에서는 추가 마이그레이션 0개, 이력 1건을 확인했다.
+
+**배포 전 마이그레이션 단독 실행:** 승인된 배포 대상과 백업을 확인한 후, 배포할 이미지에서 위 운영 환경변수와 전용 계정을 주입한 **단일 작업**으로 실행한다. 동시 배포를 막고, 성공한 다음에만 API·Worker를 교체한다. 앱 시작 명령에는 넣지 않는다.
+
+```bash
+npm run migration:prod:run
+```
+
+명령은 빌드된 마이그레이션만 실행하고 연결을 닫는다. 적용할 것이 없으면 `0개 적용`이 정상이다. 실패하면 0이 아닌 코드로 종료하며 `--fake` 같은 인수는 허용하지 않는다. 데이터가 있는 DB에 초기 마이그레이션을 다시 적용하거나 복원 검증에서 이 명령을 실행하지 않는다.
+
+- 2026-12-14 명령 검증: 같은 방식의 격리 DB에서 이 npm 명령으로 첫 실행 1개, 재실행 0개, 앱 테이블 15개와 운영 이력 1건을 확인했다. 다른 CA와 `--fake`는 거절됐다. 실제 RDS 실행과 CD 연결은 아직 하지 않았다.
+
+**앱 DB 연결:** 최종 Docker 이미지의 기본 실행 모드는 `NODE_ENV=production`이다. 앱에는 전용 계정의 `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`과 [AWS 공식 RDS CA 번들](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html)의 PEM 내용을 `DB_SSL_CA`로 주입한다. `DB_PORT`를 따로 지정하지 않으면 5432를 사용한다. 앱에 `MIGRATION_DB_*` 자격증명을 전달하지 않는다. TLS 검증이 실패하면 인증서·엔드포인트를 확인하고 검증을 끄지 않는다.
+
+- 2026-12-14 로컬 검증: 격리 PostgreSQL 16에 DDL 권한 없는 계정으로 빌드된 앱 DB 설정을 연결했다. 다른 CA는 거절됐고, 올바른 CA로 TLS에 연결한 뒤 빈 DB에서 테이블이나 `uuid-ossp`가 자동 생성되지 않음을 확인했다. 실제 RDS와 API·Worker 기동은 별도 검증 대상이다.
+
+**운영 DB 계정 준비 (승인된 빈 Loop 전용 DB에서만):**
+
+1. DB 소유자 계정으로 [권한 초기화 SQL](ops/postgres/bootstrap-roles.sql)을 실행한다. 이 SQL은 대상 DB 이름과 소유자·빈 `public`을 검사하고 `uuid-ossp`를 설치한다. 전용 DB에 한해 `PUBLIC`의 기본 접속·임시 테이블 및 생성 권한을 제거한다. 마이그레이션 계정에는 DB 접속과 `public`의 `USAGE, CREATE`, 앱 계정에는 DB 접속과 `public`의 `USAGE`만 먼저 준다. 역할은 처음에 `NOLOGIN`이다. 기존 개발·운영·복원 DB에 실행하지 않는다.
+2. 승인된 비밀 관리 절차로 두 역할에 별도 비밀번호를 설정한 뒤 로그인만 허용한다. 저장소·명령 이력에 비밀번호를 넣지 않는다. PostgreSQL 역할 이름은 인스턴스 전체에서 공유되므로 스테이징·운영 이름 및 자격증명도 분리한다. 마이그레이션 계정만 `MIGRATION_DB_*`에 넣고 초기 마이그레이션 명령을 실행한다.
+3. 마이그레이션 성공 후 같은 계정으로 [앱 테이블 권한 SQL](ops/postgres/grant-app-access.sql)을 실행한다. 앱 테이블 15개에는 읽기·삽입·변경·삭제, ID 시퀀스 14개에는 `USAGE`만 준다. 마이그레이션 이력과 새 테이블에는 자동으로 권한을 주지 않는다. 이후 스키마 변경으로 앱 접근 범위가 늘어나면 그 변경과 함께 권한을 검토한다. 앱에는 `DB_*`에 앱 계정만 주입한다.
+
+예시: 승인된 스테이징 DB에 TLS 서버 검증(`PGSSLMODE=verify-full`과 공식 CA)을 설정한 관리자 터미널을 사용한다. 두 번째 SQL 실행 때는 접속 역할을 스테이징 마이그레이션 계정으로 전환한다. 예시 이름을 실제 승인된 스테이징 이름과 대조한 후 실행한다.
+
+```bash
+# 1. 빈 DB의 소유자 계정으로 연결
+psql -X -d loop_stage -v target_db=loop_stage \
+  -v migration_role=loop_stage_migrator -v app_role=loop_stage_app \
+  -f ops/postgres/bootstrap-roles.sql
+
+# 2. 마이그레이션 계정으로 초기 마이그레이션을 실행한 뒤, 그 계정으로 연결
+psql -X -d loop_stage -v target_db=loop_stage \
+  -v migration_role=loop_stage_migrator -v app_role=loop_stage_app \
+  -f ops/postgres/grant-app-access.sql
+```
+
+- 로컬 검증: 격리 PostgreSQL 16에서 다른 DB 이름은 초기화 전에 거절됐다. 마이그레이션 계정은 DB 전체의 `CREATE` 없이 전용 스키마만 변경했다. 앱 계정으로 CRUD·자동 ID·UUID와 동시 일별 통계 재집계를 확인했으며, 테이블 생성·변경, 임시 테이블, `TRUNCATE`, 이력 조회, 시퀀스 값 변경 및 마이그레이션 역할 전환은 모두 거절됐다. 실제 RDS에서는 [허용 확장과 엔진 버전](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.FeatureSupport.Extensions.html)을 먼저 확인하고 별도로 검증한다.
+
+**운영 S3 인증 (EC2):** 앱에 `AWS_REGION`과 환경별 `AWS_S3_BUCKET`을 지정하고, AWS 정적 키·프로필·공유 자격증명 설정·임의 메타데이터 주소를 이미지나 실행 환경에 전달하지 않는다. [EC2 인스턴스 프로파일](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-roles-for-amazon-ec2.html)로 스테이징과 운영에 각자의 역할을 연결한다. 운영 코드는 EC2 메타데이터에서만 임시 자격증명을 받는다. EC2에서 IMDSv2를 필수로 설정하고 컨테이너에서 접근을 검증한다. 브리지 네트워크에서 토큰 응답이 닿지 않을 때만 [홉 제한](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html)을 검토한다. IMDSv1이나 정적 키로 우회하지 않는다.
+
+- 현재 S3 역할의 객체 범위는 대상 버킷의 `profiles/*`에서 `s3:GetObject`·`s3:PutObject`, `post-audio/*`에서 같은 두 권한과 `s3:DeleteObject`다. 버킷 전체 관리·버전 영구 삭제·전체 객체 목록 권한은 이 흐름에 필요하지 않다. SSE-KMS를 쓰면 필요한 키 권한과 정책 범위도 별도로 검증한다.
+- 복원 검증은 격리 버킷에만 GET 권한이 있는 `RESTORE_S3_ACCESS_KEY_ID`, `RESTORE_S3_SECRET_ACCESS_KEY` 및 임시 자격증명일 때 `RESTORE_S3_SESSION_TOKEN`을 사용한다. 기존 복원 설정 파일은 이 키 이름으로 옮기되 운영 자격증명은 복사하지 않는다. 복원은 프로필·음성 조회용 서명만 유지한다.
+- 로컬 테스트에서는 가짜 EC2 자격증명의 세션 토큰으로 실제 SDK GET 서명을 만들었다. 실제 인스턴스 프로파일과 S3 업로드·복원 재생·정리는 AWS 스테이징 검증으로 남아 있다.
+
+**운영 Redis·BullMQ 연결:** 현재 클라이언트는 쓰기 가능한 단일 엔드포인트를 사용한다. AWS 스테이징은 클러스터 모드가 꺼진 노드 기반 ElastiCache/Valkey 구성에서 먼저 검증한다. 클러스터 모드·Serverless 연결이나 IAM 토큰 갱신은 이 단계에 포함하지 않는다. [ElastiCache TLS](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/in-transit-encryption.html) · [ElastiCache RBAC](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html)
+
+- `REDIS_HOST`에 호스트명, `REDIS_PORT`에 포트, `REDIS_PASSWORD`에 환경별 비밀번호 또는 AUTH 토큰을 주입한다. ACL을 쓰면 `REDIS_USERNAME`을 함께 준다. 운영에서 `REDIS_TLS`를 생략해도 TLS가 켜져 있고 `false`는 거절한다. 인증서 검증에 사설 CA가 필요한 경우에만 `REDIS_TLS_CA`에 PEM을 주입한다. 개발 Compose의 기본 평문 연결은 유지한다.
+- 캐시·큐 접속 설정은 공유하지만, 캐시 요청의 재시도 제한을 BullMQ Worker에 전달하지 않는다. 운영 로그에 전체 Redis 연결 설정이나 명령 인수를 남기지 않는다. 공유 Redis에 캐시와 큐가 있으면 큐 보호를 위해 `noeviction`과 메모리 경보를 검토하며 무조건적인 `FLUSHALL`·`FLUSHDB`는 실행하지 않는다. [BullMQ 연결 가이드](https://docs.bullmq.io/guide/connections)
+- 복원용 운영 모드에는 프로덕션 Redis가 아닌 격리 엔드포인트의 TLS·인증 정보를 사용한다. 캐시 우회, 큐 메타데이터 쓰기 차단 및 Worker 미등록은 유지한다. 로컬 임시 Redis에서 캐시 저장·조회·무효화와 큐 등록·처리, 잘못된 CA·비밀번호 거절, 복원 큐 메타데이터 미생성을 검증했다. 실제 AWS 연결과 API 준비 상태 검증은 별도다.
 
 비밀정보 제외와 런타임 변경을 **먼저 완료한 뒤**, AWS에 연결하지 않는 이미지 점검부터 한다. 아래는 x86_64 EC2를 선택한 경우이며, arm64를 선택했다면 플랫폼도 맞춘다.
 
@@ -486,10 +538,10 @@ docker run --rm --network none --entrypoint ffprobe loop-server:smoke -version
 
 ### 23-1. 운영 API 도메인 연결: `https://api.<도메인>`
 
-1. **EC2 런타임:** 지원되는 OS에 [Docker Engine·Compose 공식 설치 절차](https://docs.docker.com/engine/install/ubuntu/)를 사용한다. 앱 서버는 배포 이미지로 실행하고 EC2에서 `git pull`·`npm install`·PM2 빌드를 하지 않는다. 개발 [Compose](docker-compose.yml)는 DB·Redis·pgAdmin 포트를 공개하는 로컬 도구이므로 재사용하지 않는다. 환경별 배포 Compose 파일과 설정은 별도로 준비한다.
-2. **도메인과 프록시:** EC2가 직접 요청을 받는 구성에서는 환경별 고정 IP(Elastic IP)를 연결하고, DNS A 레코드 `staging-api.<도메인>`과 `api.<도메인>`을 각각 해당 IP로 지정한다. ACME 클라이언트 등으로 인증서를 발급·갱신하고 Nginx가 인증서로 TLS를 종료하게 한다. HTTP는 HTTPS로 리다이렉트한다. 인증서 갱신 검증과 만료 경보를 운영 항목으로 둔다. 컨테이너 포트는 호스트의 **`127.0.0.1:3000:3000`**에만 게시하고 3000 인바운드를 열지 않는다. EC2 내부에서 Nginx가 `http://127.0.0.1:3000`으로 전달한다.
+1. **EC2 런타임:** 지원되는 OS에 [Docker Engine·Compose 공식 설치 절차](https://docs.docker.com/engine/install/ubuntu/)를 사용한다. [배포용 Compose](docker-compose.deploy.yml)는 미리 게시한 이미지의 `sha256` digest를 받아 API 컨테이너 하나만 실행한다. EC2에서 소스 빌드를 하지 않고, 개발 [Compose](docker-compose.yml)의 DB·Redis·pgAdmin이나 마이그레이션을 함께 띄우지 않는다. 배포 파일은 저장소에 준비됐으며 실제 EC2에 적용하지 않았다.
+2. **도메인과 프록시:** EC2가 직접 요청을 받는 구성에서는 환경별 고정 IP(Elastic IP)를 연결하고, DNS A 레코드 `staging-api.<도메인>`과 `api.<도메인>`을 각각 해당 IP로 지정한다. Nginx는 아래 템플릿으로 HTTP를 HTTPS로 전환하고 ACME 인증서로 TLS를 처리한다. 인증서 갱신 검증과 만료 경보를 운영 항목으로 둔다. 컨테이너 포트는 호스트의 **`127.0.0.1:3000:3000`**에만 게시하고 3000 인바운드를 열지 않는다. EC2 내부에서 Nginx가 `http://127.0.0.1:3000`으로 전달한다.
 3. **요청별 프록시 설정:** `/upload/post-audio`, `/upload/profile-image`는 2 MiB 파일과 multipart 헤더를 합친 크기를 허용하도록 경로별 `client_max_body_size`를 설정한다(예: `3m`). NestJS의 2 MiB 제한은 유지한다. 기본값 `1m`를 그대로 쓰면 업로드가 먼저 `413`으로 거절될 수 있다. `/socket.io/`의 Upgrade, 관리자 SSE의 버퍼링·유휴 타임아웃을 실제 연결로 확인한다.
-4. **프록시 신뢰·공개 범위:** Express가 승인된 프록시 경로만 신뢰하도록 설정하고, 실제 사용자 IP별 스로틀링이 작동하는지 서로 다른 클라이언트에서 확인한다. 전달받은 헤더를 무조건 신뢰하지 않는다. Swagger와 운영 지표는 내부/접근 제어 뒤에서만 제공한다. 현재 [NestJS CORS](src/main.ts)는 `ADMIN_WEB_ORIGIN`만 읽는다. 브라우저에서 별도 앱 웹 도메인을 직접 호출할 때만 허용 목록을 구현하며, `APP_WEB_ORIGIN`만 추가해도 동작한다고 가정하지 않는다. 관리자 Next.js 서버가 NestJS를 직접 호출하는 요청과 브라우저 요청은 구분한다.
+4. **프록시 신뢰·공개 범위:** 템플릿은 클라이언트가 보낸 전달 헤더를 Nginx가 새로 쓰고, 헬스 체크와 Swagger UI·JSON·YAML은 공개 URL에서 차단한다. 실제 사용자 IP로 요청 제한을 적용하려면 공개 전 Express의 프록시 신뢰 검증을 완료한다. 현재 [NestJS CORS](src/main.ts)는 `ADMIN_WEB_ORIGIN`만 읽는다. 브라우저에서 별도 앱 웹 도메인을 직접 호출할 때만 허용 목록을 구현하며, `APP_WEB_ORIGIN`만 추가해도 동작한다고 가정하지 않는다. 관리자 Next.js 서버가 NestJS를 직접 호출하는 요청과 브라우저 요청은 구분한다.
 5. **앱 빌드:** Flutter의 `API_URL`에는 환경별 HTTPS 주소만 넣는다. 운영 빌드는 localhost·에뮬레이터 주소·HTTP 폴백을 거절하도록 보완한다. 모바일 번들에 AWS 키·JWT 시크릿·Firebase 서비스 계정 파일을 넣지 않는다.
 
 | 앱 실행 환경 | `API_URL` 예시 |
@@ -499,6 +551,28 @@ docker run --rm --network none --entrypoint ffprobe loop-server:smoke -version
 | AWS 운영 | `https://api.example.com` |
 
 [EC2 Elastic IP](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html) · [Docker 포트 게시](https://docs.docker.com/engine/network/port-publishing/) · [Nginx 본문 크기 제한](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size) · [Express 프록시 신뢰](https://expressjs.com/en/guide/behind-proxies/)
+
+**배포용 Compose 입력 검증:** [환경변수 템플릿](ops/deploy/api.env.example)은 빈 값이 있는 예시다. 실제 설정은 저장소 밖의 환경별 파일(예: `/etc/loop/staging/api.env`)에 제한된 권한으로 주입한다. `LOOP_IMAGE_REPOSITORY`에는 태그 없는 저장소, `LOOP_IMAGE_DIGEST_HEX`에는 승인된 digest의 `sha256:` 뒤 64자만 넣는다. 마이그레이션 계정은 이 파일에 넣지 않는다. 비밀번호의 `$` 등과 `DB_SSL_CA` PEM 본문은 [Compose 환경 파일 문법](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/#env-file-syntax)에 따라 작은따옴표로 감싼다. 셸에서 같은 이름을 내보내면 파일 값보다 우선하므로 배포 전 충돌 여부를 확인한다.
+
+```bash
+# 설정 검사만 한다. 이미지 다운로드·컨테이너 실행·AWS 연결은 하지 않는다.
+docker compose --env-file /etc/loop/staging/api.env -p loop-staging \
+  -f docker-compose.deploy.yml config --quiet
+```
+
+- `config --quiet`를 사용한다. 일반 `config` 출력에는 해석된 비밀 값도 나올 수 있어 로그에 남기지 않는다. 이 검사는 이미지 존재, 권한, TLS 연결, 실제 기동을 검증하지 않는다.
+- `EXTERNAL_EFFECTS_ENABLED=true`는 대상 환경을 확인한 후에만 설정한다. 이때 `LOOP_FIREBASE_CREDENTIAL_FILE`에 호스트의 전용 JSON 절대 경로를 넣고, 위 명령에 `-f ops/deploy/compose.firebase.yml`을 추가한다. 읽기 전용으로 파일 하나만 마운트하고 Docker 이미지의 `node` 사용자가 읽을 수 있는지 확인한다. 초기 연결 확인처럼 외부 작업을 끈 상태에서는 이 오버레이를 추가하지 않는다.
+- 이 배포 파일을 복원 검증용으로 사용하지 않는다. [운영 마이그레이션](#1단계-배포용-이미지와-코드-준비)은 배포와 같은 digest에서 별도 계정으로 단독 실행한다. `unhealthy` 표시는 기동·배포 중단 판단에 사용하며, DB 장애를 컨테이너 자동 재시작으로 해결한다고 가정하지 않는다.
+- 로컬 검증: 가짜 입력으로 기본·Firebase 오버레이 구성을 검사했다. 네트워크를 끈 기존 캐시 이미지로 비루트 실행, 읽기 전용 루트·쓰기 가능한 `/tmp`, 비밀번호와 여러 줄 PEM 전달, 헬스 검사 명령의 `200`·`503`·시간 초과 결과를 확인했다. NestJS 전체 기동 및 AWS 연결은 이 검사에 포함하지 않았다.
+
+**Nginx 적용 순서 (승인된 스테이징 EC2에서만):** 아래 템플릿은 Nginx가 인터넷에 직접 노출되는 EC2 한 대에 Loop API 가상 호스트 하나를 둔 구성이며, ALB·CDN을 앞에 추가한다면 IP 전달·신뢰 기준을 다시 설계한다. 저장소에는 인증서와 개인 키를 넣지 않는다.
+
+1. [HTTP 템플릿](ops/deploy/nginx/loop-api-http.conf.template)의 `__LOOP_API_HOST__`를 승인된 스테이징 호스트 이름으로 바꿔 Nginx `http` 설정에 먼저 포함한다(예: `/etc/nginx/conf.d/loop-api-http.conf`). 전용 `/var/www/loop-acme`를 준비하고, `sudo nginx -t`가 성공한 뒤 리로드한다. DNS가 대상 EC2를 가리키고 80번 포트에서 `/.well-known/acme-challenge/`가 접근될 때 승인된 ACME 클라이언트의 webroot 방식으로 인증서를 발급한다. 이 경로 외 HTTP는 HTTPS로 전환한다.
+2. [전달 헤더 설정](ops/deploy/nginx/loop-proxy-headers.conf)을 `/etc/nginx/snippets/loop-proxy-headers.conf`에 설치한다. [HTTPS 템플릿](ops/deploy/nginx/loop-api-https.conf.template)의 `__LOOP_API_HOST__`, `__LOOP_TLS_FULLCHAIN__`, `__LOOP_TLS_PRIVATE_KEY__`를 실제 값으로 바꿔 `http` 설정에 추가한다. 인증서 파일이 없는 상태에서 HTTPS 설정을 먼저 활성화하지 않는다. `.template` 원본이나 치환되지 않은 플레이스홀더를 적용하지 않고, 필요하면 기존 기본 가상 호스트가 요청을 받지 않도록 확인한다. `sudo nginx -t`를 다시 통과한 뒤 리로드한다.
+3. Nest 컨테이너에서 Nginx 요청의 **직접 연결 상대 IP**(`socket.remoteAddress`)를 스테이징에서 확인한 뒤, 환경 파일의 `TRUSTED_PROXY_IP`에 그 IP 하나만 넣는다. 호스트의 `127.0.0.1`이나 사용자의 공인 IP를 추측해 넣지 않는다. 미설정 시 전달 헤더를 신뢰하지 않아 여러 사용자의 요청이 같은 프록시 IP로 집계될 수 있다. 공개 전에 서로 다른 클라이언트의 요청 제한이 분리되고, 외부에서 임의의 `X-Forwarded-For`를 보내도 이를 변경할 수 없는지 검증한다. 이 값은 복원·개발 모드에는 적용되지 않는다.
+4. HTTPS 리다이렉트, 로그인·게시글, 이미지/음성 업로드(프록시 `3m`, 앱 파일 제한 2 MiB), [Socket.IO 연결](https://socket.io/docs/v4/reverse-proxy/#nginx), [SSE 스트리밍](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffering)을 확인한다. `/livez`, `/readyz`, `/api-docs` 및 Swagger 스펙은 공개 주소에서 `404`인지 확인한다. 헬스 체크는 EC2 내부의 `http://127.0.0.1:3000`으로 실행한다.
+
+로컬 검증: 공식 Nginx 컨테이너와 모의 API로 HTTP 전용·HTTPS 설정 문법, 로컬 인증서 검증, HTTP 리다이렉트와 ACME 경로, 업로드 크기 제한, SSE 첫 이벤트, Socket.IO WebSocket·폴링, 내부 경로 차단과 전달 헤더 덮어쓰기를 확인했다. 실제 인증서 발급, AWS 연결, EC2에서의 프록시 IP와 요청 제한 검증은 아직 하지 않았다.
 
 ### 3단계. 변경 검증·운영 승인·동일 이미지 배포
 
@@ -521,11 +595,19 @@ docker run --rm --network none --entrypoint ffprobe loop-server:smoke -version
 | 음성 | 새 테스트 글에서 업로드 → 첨부 ID로 글 등록 → 상세 길이 표시 → 버튼으로 재생 → 일시정지/이어듣기 → 만료된 URL로 새 요청 거절 및 새 URL 발급 → 글 삭제·Worker 정리까지 확인한다. 실제 기기에서 검증하고, 서명 URL·토큰·파일 원문을 로그에 남기지 않는다. 이미 시작한 전송까지 만료 시점에 강제 중단된다고 가정하지 않는다. |
 | 운영 관측 | 배포 전에 CloudWatch 등으로 릴리스 식별자, 5xx/429, 응답 지연, RDS 연결 수, Redis 메모리·큐 대기/실패, 음성 업로드·정리 실패를 본다. 로그 보존 기간과 경보 경로를 정하고, 필요한 경우 OpenTelemetry로 API·DB·큐의 요청 추적을 추가한다. |
 
-준비 상태 API와 스테이징 도메인을 **구현한 뒤** 외부에서 다음과 같이 확인한다. `example.com`은 실제 스테이징 도메인으로 교체한다. TLS 검증을 건너뛰지 않으며, 이 조회만으로 기능 검증을 끝내지 않는다.
+먼저 EC2 내부에서 다음과 같이 확인한다. 두 경로는 모니터링이 사용자 요청 횟수 제한에 걸리지 않게 `429` 제한에서 제외했으므로, Nginx에서 인터넷에 공개할 필요는 없다. 외부 모니터가 필요하다면 승인된 접근 경로에서만 허용한다. `/readyz`는 동시에 들어온 검사를 공유하며, 시간이 초과되어도 기존 I/O가 끝날 때까지 새 검사 명령을 쌓지 않는다.
 
 ```bash
-curl --fail --silent --show-error --max-time 5 https://staging-api.example.com/readyz
+curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3000/livez
+curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3000/readyz
 ```
+
+DNS·공개 HTTPS 연결과 스키마·실제 기능은 별도로 확인한다. 이미 기동된 서버에서 `/livez`는 정상인데 `/readyz`가 실패하면 먼저 DB·Redis 연결을 확인한다. 의존성 장애를 프로세스 재시작으로 자동 처리하지 않는다.
+
+**서버 교체 시 정상 종료.** [종료 처리](src/shutdown/graceful-shutdown.ts)는 `SIGTERM`·`SIGINT` 후 바로 `/readyz`를 `503`으로 바꾼다. 새 일반 HTTP 요청, Socket.IO 연결과 채팅 이벤트는 받아들이지 않고, 기존 SSE 스트림은 완료한다. 이미 실행 중인 HTTP·채팅 처리와 이 프로세스의 BullMQ Worker 작업을 기다린 뒤 Nest가 소켓, Redis, DB 연결을 닫는다. 다른 프로세스의 Worker나 전체 큐는 멈추지 않는다. 복원·Worker 비활성화 모드에서 종료 때문에 새 Worker를 만들지 않는다.
+
+- 서버 내부 제한은 정리 시간을 포함해 25초다. 초과하거나 종료 절차가 실패하면 종료 코드 `1`을 남긴다. [배포용 Compose](docker-compose.deploy.yml)에 [`stop_grace_period: 35s`](https://docs.docker.com/reference/compose-file/container-spec/#stop_grace_period)를 지정했다. 실제 EC2에 적용하기 전에는 격리 컨테이너에서 종료 동작을 검증한다.
+- 스테이징에서 신호 전후의 readiness, 진행 중 HTTP 응답, SSE 종료와 WebSocket 재연결, 실행 중 Worker 완료와 대기 작업 유지 여부를 확인한다. 제한 시간에 잘린 작업은 재처리와 부작용 중복 여부를 대사한다. 게시글 응답과 별도로 실행되는 기존의 알림 큐 등록 결과는 이 종료 처리만으로 보장되지 않는다. 단일 EC2에서 이 절차만으로 무중단 배포가 되는 것은 아니다.
 
 스테이징에서 실패하면 운영에 배포하지 않는다. 운영 반영 후 준비 상태·오류율·큐 적체가 합의한 기준을 넘으면 추가 배포를 멈추고 이전 정상 digest로 복귀한다. **이미지 롤백은 DB 복구와 별개다.** 이전 이미지가 현재 스키마를 사용할 수 있는지 먼저 확인하고, 새 쓰기가 발생한 DB를 다운 마이그레이션이나 스냅샷으로 자동 되돌리지 않는다.
 

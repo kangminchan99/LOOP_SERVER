@@ -36,12 +36,14 @@ AWS 배포, 백업 정책, DB 마이그레이션, Redis 교체, S3 삭제·Lifec
 | [통합 테스트 Compose](../docker-compose.integration.yml)                                                     | Redis 영속성을 의도적으로 끈 테스트 환경이다. 운영 백업 기준으로 복사하지 않는다.                                                                                                       |
 | [테스트 DataSource](../src/database/data-source.ts)                                                          | `NODE_ENV=test`, 로컬 테스트 DB 전용. 운영 복원용으로 재사용하지 않는다.                                                                                                                |
 | [개발 DataSource](../src/database/data-source.development.ts)                                                | 개발 전용이며 `.env.development`를 읽는다. SQL 적용 이력 테이블은 `coupon_migrations`다. 운영용으로 환경변수만 바꿔 실행하지 않는다.                                                    |
-| [실행 스크립트](../package.json)                                                                             | 운영·복원 전용 마이그레이션 명령은 아직 없다. 테스트용 users/posts 생성 마이그레이션은 운영에 실행하면 안 된다. 기존 마이그레이션만으로 모든 기존 테이블의 신규 구축이 보장되지 않는다. |
+| [운영 마이그레이션 단독 명령](../server.md#23-aws-연동-ec2--docker)                                          | `npm run migration:prod:run`은 승인된 배포에서만 실행한다. 복원 검증에는 사용하지 않는다. 테스트용 마이그레이션과 운영 초기 스키마는 분리했으며 실제 RDS 적용은 아직 검증하지 않았다. |
 | [음성 정리 큐 모듈](../src/queues/post-audio-cleanup-queue/post-audio-cleanup-queue.module.ts)               | AppModule에 연결되어 있다. 일반 모드에서 Worker와 외부 작업을 허용하면 1분 주기 스케줄 등록 후 Worker를 시작한다. 테스트 Redis에서 첫 작업 처리·다음 지연 작업 예약·모드별 차단을 검증했다. 실제 AWS 파일 삭제·운영 재개 검증은 별도다. |
 | [음성 정리 서비스](../src/upload/services/post-audio-cleanup.service.ts)                                     | 호출되면 S3 파일을 삭제하고 DB 원장을 정리한다. 복원 대사가 끝나기 전에 호출하면 안 된다.                                                                                               |
-| [S3 업로드 서비스](../src/upload/services/upload/upload.service.ts)                                          | 환경변수의 버킷·접근 키를 사용한다. EC2 역할/시크릿 저장소로의 전환은 별도 구현 과제다.                                                                                                 |
+| [S3 인증 설정](../src/upload/s3-client.config.ts)                                                            | 일반 운영은 EC2 역할만 사용하고, 복원 검증은 별도로 주입한 GET 전용 자격증명만 사용한다. 실제 버킷 접근 범위와 역할 연결은 AWS에서 별도로 확인한다.                                         |
 
 AWS Backup 계획, S3 Versioning, 운영 Redis 영속성, 백업 실패 경보, 계정 간 복사본과 실제 AWS 복원 훈련은 **미확인·적용 전**이다. 코드의 보호 장치와 실제 인프라 격리·백업 적용을 구분한다. 아래 실행 절차에 연결된 파일 외의 향후 계획을 구현 완료로 간주하지 않는다.
+
+복원 검증 서버의 [`/readyz`](../src/health/health.controller.ts)는 복원 DB에 `SELECT 1`이 성공하는지만 확인한다. 복원 모드에서 의도적으로 사용하지 않는 Redis 캐시는 검사하지 않는다. 이 응답이 `200`이어도 데이터·파일 대사, 큐 복구 및 운영 전환 승인을 대체하지 않는다.
 
 ## 3. 복구 목표와 백업 정책
 
@@ -83,7 +85,7 @@ S3 Versioning은 삭제·덮어쓰기 복구에 도움을 주지만 같은 계�
 3. **원본 보존:** 정상 백업·사고 시점·선택한 복구 시각과 원본 상태를 기록하고 새 대상 복원을 기본으로 한다. 원본 DB·버킷·Redis 볼륨의 파괴·덮어쓰기를 복원 수단으로 사용하지 않는다. S3 원본 객체 복구 예외는 6절의 버전 증거 보존·별도 승인을 따른다. 침해가 의심되면 증거 보존과 자격 증명 차단을 병행한다.
 4. **영향 통제:** 실제 장애에서만 승인된 점검 모드로 신규 쓰기·쿠폰 발급·파일 업로드를 차단하고 API·채팅 쓰기·Worker·스케줄을 제어한다. HTTP 진입점만 막아서는 백그라운드 작업이 멈추지 않는다.
 5. **복원 환경 격리:** 별도 DB·Redis·버킷과 제한된 네트워크/IAM을 사용한다. 운영 S3 쓰기·삭제, 실제 FCM 발송·AI 호출·운영 큐 연결을 허용하지 않는다. 복원본의 개인정보를 개발 PC에 무제한 복사하지 않는다.
-6. **자동 기동 차단:** 복원한 EC2의 Docker restart policy/systemd가 네트워크 연결 직후 서버·Worker를 켤 수 있다. 처음부터 외부 송신을 차단한 격리 네트워크와 제한된 역할을 지정하고 기동을 제어한다. 복원 디스크의 `.env`·AWS 정적 키·Firebase 서비스 계정 파일은 시작 전에 격리/교체한다. 현재 S3 코드는 정적 키를 직접 쓰므로 인스턴스 IAM 역할만 제한해도 운영 접근이 차단된다고 가정하면 안 된다.
+6. **자동 기동 차단:** 복원한 EC2의 Docker restart policy/systemd가 네트워크 연결 직후 서버·Worker를 켤 수 있다. 처음부터 외부 송신을 차단한 격리 네트워크와 제한된 역할을 지정하고 기동을 제어한다. 복원 디스크의 `.env`·AWS 자격증명·Firebase 서비스 계정 파일은 시작 전에 격리/교체한다. 복원 모드의 S3 읽기는 명시적으로 주입한 별도 키를 쓰므로 인스턴스 IAM 역할만 제한해도 운영 접근이 차단된다고 가정하면 안 된다.
 7. **실행 중 작업 확인:** 스케줄 등록 중단만으로 기존 대기·지연 작업이나 실행 중 Worker가 멈추지 않는다. 필요시 큐 일시 중지, Worker 종료·진행 중 작업 정리, 외부 권한 차단을 함께 확인한다.
 8. **애플리케이션 기동 조건:** 아래 복원 전용 실행을 사용한다. DB 읽기 전용 기본값·전용 계정 권한 검사가 실패하면 서버 시작을 중단한다. 정상 기동하더라도 원본 운영 대상이 아니라 승인된 별도 복원 대상인지 사람이 대조해야 한다.
 
@@ -99,7 +101,7 @@ aws sts get-caller-identity --profile <승인된-프로파일>
 
 일반 개발에서는 `RESTORE_MODE=false` 또는 미지정으로 기존 실행을 유지한다. `WORKERS_ENABLED`, `EXTERNAL_EFFECTS_ENABLED`는 기존처럼 명시한다. 복원 검증에는 별도 설정 파일을 사용한다.
 
-1. [.env.restore.example](../.env.restore.example)을 `.env.restore`로 복사하고 **새 복원 DB·전용 SELECT 계정·격리 Redis·검증 버킷·테스트 JWT 키**만 입력한다. `.env.restore`는 Git에서 제외된다. 운영 `.env.production`의 정적 키나 관리자 계정을 그대로 복사하지 않는다.
+1. [.env.restore.example](../.env.restore.example)을 `.env.restore`로 복사하고 **새 복원 DB·전용 SELECT 계정·격리 Redis·검증 버킷·테스트 JWT 키**만 입력한다. `.env.restore`는 Git에서 제외된다. 검증 버킷에만 GET 권한이 있는 별도 자격증명을 `RESTORE_S3_ACCESS_KEY_ID`와 `RESTORE_S3_SECRET_ACCESS_KEY`에 설정하고, 임시 자격증명은 `RESTORE_S3_SESSION_TOKEN`도 함께 넣는다. 운영 역할이나 일반 `AWS_ACCESS_KEY_ID`로 대체하지 않으며, 시작 전에 주입된 `AWS_S3_BUCKET`이 검증 버킷인지 확인한다.
 2. RDS 운영 환경 검증에는 `DB_SSL_CA`에 AWS 공식 RDS CA 번들 PEM을 따옴표로 감싸 넣는다. 복원 모드의 운영 DB 연결은 서버 인증서 검증을 끄지 않는다. [AWS RDS TLS·인증서](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html)
 3. 환경변수 우선순위 때문에 셸/배포 시스템의 `DB_HOST` 등이 파일보다 우선할 수 있다. 실제 주입 값과 대상 계정·리소스를 대조한다. 연결 정보가 누락되거나 Worker/외부 작업을 허용하는 조합이면 시작을 거절한다.
 4. 설정과 대상 검증을 마친 뒤 아래 명령으로 빌드한 서버를 실행한다. 이 명령 자체는 백업 생성이나 데이터 복원이 아니다.
@@ -117,7 +119,7 @@ npm run start:restore
 - WebSocket `chat:send`는 DB 저장·브로드캐스트 전에 거절한다. 인증된 채팅방 조회/입장은 기존 권한 검사를 유지한다.
 - 쿠폰·차단 목록의 읽기 조회는 복원 모드에서만 계정 행 잠금을 생략한다. 일반 모드의 발급·차단/해제 잠금은 유지한다.
 - FCM 초기화·발송, S3 업로드·삭제, AI 호출을 차단한다. S3 GET 서명은 유지하므로 읽기 전용 검증 버킷의 자격 증명만 주입한다.
-- 캐시는 Redis 연결 없이 우회하며 DB에서 읽는다. 큐 Worker 등록·새 작업 추가·음성 스케줄 설정 변경·음성 원장 생성/정리를 차단한다. BullMQ 큐 생성 시 메타데이터 쓰기도 건너뛴다. 격리 Redis와의 연결 자체는 남을 수 있다.
+- 캐시는 Redis 연결 없이 우회하며 DB에서 읽는다. 큐 Worker 등록·새 작업 추가·음성 스케줄 설정 변경·음성 원장 생성/정리를 차단한다. BullMQ 큐 생성 시 메타데이터 쓰기도 건너뛴다. 격리 Redis와의 연결 자체는 남을 수 있으므로, 복원용 운영 모드에는 격리 엔드포인트와 `REDIS_PASSWORD`를 확인한다. ACL 사용자와 사설 CA가 필요하면 각각 `REDIS_USERNAME`과 `REDIS_TLS_CA`도 지정한다. 운영 Redis 값으로 대체하거나 TLS 검증을 끄지 않는다.
 - 모든 DB 풀 연결에 읽기 전용 기본값·쿼리/잠금 시간 제한을 적용하고 스키마 동기화·자동 migration·확장 설치를 끈다. 시작 시 읽기 전용 세션, 관리자 권한, DB/사용자 스키마 CREATE, 테이블·시퀀스 변경 권한을 확인하고 안전 조건에 맞지 않으면 실패한다.
 
 읽기 전용 트랜잭션 기본값은 권한 제어의 대체물이 아니다. 아래의 전용 계정을 함께 사용한다. 코드의 방어가 다른 프로세스·이미 실행 중인 요청·AWS Lifecycle·외부 시스템·임의 SQL 실행까지 통제한다는 뜻은 아니다. [PostgreSQL 연결 기본값](https://www.postgresql.org/docs/16/runtime-config-client.html)

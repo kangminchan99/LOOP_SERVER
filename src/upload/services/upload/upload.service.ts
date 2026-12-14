@@ -26,6 +26,7 @@ import { randomUUID } from 'crypto';
 import sharp from 'sharp';
 import { Repository } from 'typeorm';
 import { getExternalEffectsEnabled } from '../../../config/external-effects.config';
+import { getRestoreMode } from '../../../config/restore.config';
 import { User } from '../../../users/entities/user.entity';
 
 // Node.js 내장 path 모듈
@@ -34,6 +35,7 @@ import { User } from '../../../users/entities/user.entity';
 
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { POST_AUDIO_LIMITS } from '../../constants/post-audio.constants';
+import { createS3StorageOptions } from '../../s3-client.config';
 
 interface UploadedImageFile {
   originalname: string;
@@ -50,7 +52,6 @@ interface UploadedImageResult {
 export class UploadService {
   private readonly s3Client: S3Client;
   private readonly bucket: string;
-  private readonly region: string;
   private readonly signedUrlExpiresIn: number;
 
   constructor(
@@ -58,8 +59,8 @@ export class UploadService {
     @InjectRepository(User)
     private readonly usersRepository: Repository<User>,
   ) {
-    this.region = this.configService.get<string>('AWS_REGION', '');
-    this.bucket = this.configService.get<string>('AWS_S3_BUCKET', '');
+    const storage = createS3StorageOptions(this.configService);
+    this.bucket = storage.bucket;
     this.signedUrlExpiresIn = this.configService.get<number>(
       'AWS_S3_SIGNED_URL_EXPIRES_IN',
       300,
@@ -67,18 +68,7 @@ export class UploadService {
 
     // S3Client는 매 요청마다 새로 만들면 커넥션 비용이 발생하므로
     // 생성자에서 한 번만 만들고 인스턴스 전체에서 재사용한다.
-    // credentials는 .env에서 읽어오기 때문에
-    // 개발/운영 환경 코드 변경 없이 버킷만 달라진다.
-    this.s3Client = new S3Client({
-      region: this.region,
-      credentials: {
-        accessKeyId: this.configService.get<string>('AWS_ACCESS_KEY_ID', ''),
-        secretAccessKey: this.configService.get<string>(
-          'AWS_SECRET_ACCESS_KEY',
-          '',
-        ),
-      },
-    });
+    this.s3Client = new S3Client(storage.client);
   }
 
   async uploadProfileImage(
@@ -193,7 +183,10 @@ export class UploadService {
 
   // 파일 변경만 차단하며 조회용 GET 서명은 유지한다.
   private assertStorageWritesEnabled(): void {
-    if (!getExternalEffectsEnabled(this.configService)) {
+    if (
+      getRestoreMode(this.configService) ||
+      !getExternalEffectsEnabled(this.configService)
+    ) {
       throw new ServiceUnavailableException(
         '외부 작업이 비활성화되어 S3 파일 변경을 차단했습니다.',
       );

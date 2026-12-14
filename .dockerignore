@@ -13,6 +13,8 @@ node_modules/
 
 # 로컬 개발용 파일
 docker-compose.yml
+docker-compose.deploy.yml
+ops/deploy/
 *.log
 logs/
 
