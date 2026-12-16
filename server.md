@@ -439,6 +439,8 @@ Flutter App → CloudFront CDN → S3
 
 ## 23. AWS 연동 EC2 + Docker
 
+Flutter Android·iOS 공개 배포는 [모바일 스토어 첫 배포 절차](docs/mobile-store-release.md)를 따른다. AWS 서버 준비는 스토어 심사·등록과 별개이며, 출시 빌드의 HTTPS 연결·계정 삭제·신고/차단 등 공통 출시 조건을 먼저 점검한다.
+
 **상태: 배포 준비 및 운영 절차.** 현재 저장소에는 멀티스테이지 [Dockerfile](Dockerfile), Node 버전 고정, [서버 CI](.github/workflows/server-ci.yml), 음성 첨부 API, [전용 헬스 체크](src/health/health.controller.ts)가 있다. 실제 AWS 배포·운영 DB 마이그레이션·음성 재생 검증 및 CD·IaC 적용은 아직 하지 않았다.
 
 - 배포·운영 데이터 변경 전에 [AWS 백업·복원 운영 절차](docs/aws-backup-restore.md)를 먼저 확인한다.
